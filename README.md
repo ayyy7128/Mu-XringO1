@@ -32,3 +32,8 @@
 
 - 驱动源码与适配矩阵：[ayyy7128/O1-WoA-Drivers](https://github.com/ayyy7128/O1-WoA-Drivers)
 - GPT 防砖护栏、安装与双系统指南：[ayyy7128/O1-WoA-Guides](https://github.com/ayyy7128/O1-WoA-Guides)
+
+## 开源协议与免责声明
+
+- **开源协议**：本项目基于 `BSD-2-Clause-Patent` 协议开源（与 EDK2 / Project Silicium 保持一致），详见 [LICENSE](LICENSE)。
+- **免责声明**：本仓库提供的 UEFI 固件源码与构建产物均为**早期实验性质**的社区移植成果，**不提供任何形式的明示或暗示担保**。刷写固件、修改分区表或引导第三方操作系统存在导致数据丢失、系统无法启动、硬件损坏乃至设备变砖的高风险。继续使用即表示你已充分了解风险并自愿承担全部后果，作者及贡献者不对任何直接或间接损失负责。本项目与小米集团、ARM、Microsoft 无任何官方关联。
