@@ -1,0 +1,50 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = O1AcpiDxe
+  FILE_GUID                      = A1B2C3D4-E5F6-4789-9012-3456789ABC50
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = O1AcpiDxeInitialize
+
+[Sources]
+  O1AcpiDxe.c
+  XrAcpiTables.c
+  XrDsdtAml.c
+  XrUsbFw.c
+  XrAcpi.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  ArmPkg/ArmPkg.dec
+  O1Pkg/O1Pkg.dec
+
+[LibraryClasses]
+  ArmLib
+  TimerLib
+  IoLib
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  PcdLib
+  PrintLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[FixedPcd]
+  gO1PkgTokenSpaceGuid.PcdO1UsbOtgEnGpio7Bit
+  gArmTokenSpaceGuid.PcdSystemMemoryBase
+  gArmTokenSpaceGuid.PcdSystemMemorySize
+
+[Guids]
+  gEfiAcpi10TableGuid
+  gEfiAcpi20TableGuid
+
+[Protocols]
+  gEfiGraphicsOutputProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+
+[Depex]
+  TRUE

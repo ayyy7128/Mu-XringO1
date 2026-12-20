@@ -1,0 +1,15 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = MemoryMapLib
+  FILE_GUID                      = B2C3D4E5-F607-4890-9123-456789ABCD10
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = MemoryMapLib
+
+[Sources]
+  MemoryMapLib.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec

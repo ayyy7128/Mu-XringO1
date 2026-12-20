@@ -1,0 +1,29 @@
+## @file
+#  XRING O1 Platform Boot Options Library (registers Android Slot _a in SI Boot Manager).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010018
+  BASE_NAME                      = O1BootOptionsLib
+  FILE_GUID                      = 8A19C4E2-3B74-4F05-A1D2-7E94B3C6F201
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PlatformBootOptionsLib|DXE_DRIVER
+
+[Sources]
+  O1BootOptionsLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  O1Pkg/O1Pkg.dec
+
+[LibraryClasses]
+  MemoryAllocationLib
+  BaseMemoryLib
+
+[Guids]
+  gO1AndroidBootFileGuid

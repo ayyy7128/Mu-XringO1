@@ -1,0 +1,9 @@
+Build/
+*.img
+*.fd
+*.efi
+*.obj
+*.bak*
+*.log
+__pycache__/
+.DS_Store

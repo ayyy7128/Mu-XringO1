@@ -1,0 +1,27 @@
+## @file
+#  Xring O1 SoC Package Declaration.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001B
+  PACKAGE_NAME                   = O1Pkg
+  PACKAGE_GUID                   = A1B2C3D4-E5F6-4789-9012-3456789ABC01
+  PACKAGE_VERSION                = 0.1
+
+[Includes]
+  Include
+
+[Guids]
+  gO1PkgTokenSpaceGuid           = { 0xA1B2C3D4, 0xE5F6, 0x4789, { 0x90, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0x02 } }
+  gO1AndroidBootFileGuid         = { 0x6F4A9C12, 0x8D31, 0x4E5B, { 0x92, 0x7A, 0x4C, 0x1D, 0x5E, 0x8B, 0x3A, 0x01 } }
+
+[PcdsFixedAtBuild]
+  gO1PkgTokenSpaceGuid.PcdO1DpuBase|0xE7000000|UINT64|0x00000001
+  gO1PkgTokenSpaceGuid.PcdO1DefaultFbBase|0x29BFF000|UINT64|0x00000002
+  gO1PkgTokenSpaceGuid.PcdO1SpmiBase|0xE0001000|UINT64|0x00000003
+  gO1PkgTokenSpaceGuid.PcdO1SpmiChannel|1|UINT32|0x00000004
+  gO1PkgTokenSpaceGuid.PcdO1RamoopsConsoleBase|0xA0040000|UINT64|0x00000005
+  gO1PkgTokenSpaceGuid.PcdO1RamoopsConsoleSize|0x00080000|UINT32|0x00000006
+  gO1PkgTokenSpaceGuid.PcdO1UsbOtgEnGpio7Bit|14|UINT32|0x00000007

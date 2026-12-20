@@ -1,0 +1,34 @@
+# Mu-XringO1 (Project Silicium UEFI for Xiaomi XRING O1)
+
+本仓库为小米玄戒 **XRING O1** 平台基于 [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium) 移植的 ARM64 UEFI 固件源码（仅包含芯片层 `O1Pkg`、板级 `jinghuPkg` / `dijunPkg` 及 `BootShim` 增量文件，需叠加在 Project Silicium 源码树上编译）。
+
+## 已验证机型与状态
+
+| 机型 | 代号 | 内存 / 核心 | UEFI 版本 | 实机状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| 小米 Pad 7 Ultra | `jinghu` | 12 GiB / 10-Core SMP | `v79-multiboot` | ✅ 已实机验证：10 核 SMP + 12G RAM 进 Windows 11 25H2 桌面；UEFI 3 项双系统菜单（Win11 / Android `_a` / Power Off）实机切回 Android 成功 |
+| 小米 15S Pro | `dijun` | 16 GiB / 10-Core SMP | `v7-multiboot` | ✅ 已实机验证：10 核 SMP + 16G RAM 进 Windows 11 25H2 桌面；UEFI 多系统选单处于验证收尾阶段 |
+
+## 目录结构
+
+- `Silicon/Xring/O1Pkg/`：玄戒 O1 芯片公共 DXE 与库
+  - `O1GopDxe`：读取已初始化的 DPU Mixer 帧缓冲输出原生 GOP
+  - `O1UfsDxe`：UFS LUN2 块设备与 GPT 只读/启动引导访问
+  - `O1AcpiDxe`：10 核 SMP MADT/GTDT/PPTT/DSDT 生成与 9 项 ExitBootServices 内存安全裁剪补丁
+  - `O1PmicKeyDxe`：音量键/电源键 SPMI 轮询输入
+  - `O1FdtDxe`：设备树保留内存解析
+  - `Applications/O1AndroidBoot` & `Library/O1MultiBootMenuLib`：免切槽双系统引导选单
+- `Platforms/Xiaomi/jinghuPkg/`：小米 Pad 7 Ultra 内存映射（12 GiB 安全布局，避开 `rsv_mem_wifi_dma@5dc80000` 与 `border_prot_mem1@2ffffe000`）、SMBIOS 与 ACPI DSDT
+- `Platforms/Xiaomi/dijunPkg/`：小米 15S Pro 内存映射（16 GiB 安全布局）、SMBIOS 与 ACPI DSDT
+- `BootShim/`：Linux Image 头部垫片（用于打包为 Android `boot_b` 镜像）
+- `scripts/`：WSL CLANGDWARF 编译打包参考脚本
+
+## 安全提醒
+
+- 玄戒 O1 机型**不支持 `fastboot boot`**，必须刷入非活动槽位 `boot_b` 测试，**严禁触碰 `boot_a`、`uefi_a`、`uefi_b`**。
+- 刷机与分区前务必先阅读配套文档仓 [ayyy7128/O1-WoA-Guides](https://github.com/ayyy7128/O1-WoA-Guides) 中的《玄戒 O1 GPT 双重校验与 WinPE 分区防砖指南》。
+
+## 关联仓库
+
+- 驱动源码与适配矩阵：[ayyy7128/O1-WoA-Drivers](https://github.com/ayyy7128/O1-WoA-Drivers)
+- GPT 防砖护栏、安装与双系统指南：[ayyy7128/O1-WoA-Guides](https://github.com/ayyy7128/O1-WoA-Guides)

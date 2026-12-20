@@ -1,0 +1,11 @@
+## @file
+#  Xiaomi 15S Pro (dijun / XRING O1) Platform Package.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001B
+  PACKAGE_NAME                   = dijunPkg
+  PACKAGE_GUID                   = C3D4E5F6-0718-4901-A234-56789ABCDE01
+  PACKAGE_VERSION                = 0.1

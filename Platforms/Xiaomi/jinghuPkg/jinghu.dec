@@ -1,0 +1,11 @@
+## @file
+#  Xiaomi Pad 7 Ultra (jinghu / XRING O1) Platform Package.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001B
+  PACKAGE_NAME                   = jinghuPkg
+  PACKAGE_GUID                   = B2C3D4E5-F607-4890-9123-456789ABCD01
+  PACKAGE_VERSION                = 0.1

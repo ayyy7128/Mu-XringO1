@@ -1,0 +1,52 @@
+## @file
+#  XRING O1 Multi-Boot Graphical Menu (DeviceBootManagerLib implementation).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010018
+  BASE_NAME                      = O1MultiBootMenuLib
+  FILE_GUID                      = 9B28D7F1-5C63-4E92-B401-6A8F2D3C5E01
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = DeviceBootManagerLib|DXE_DRIVER
+
+[Sources]
+  O1MultiBootMenuLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  MsCorePkg/MsCorePkg.dec
+  MsGraphicsPkg/MsGraphicsPkg.dec
+  PcBdsPkg/PcBdsPkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  O1Pkg/O1Pkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  BootGraphicsLib
+  DebugLib
+  DevicePathLib
+  IoLib
+  MemoryAllocationLib
+  MsBootOptionsLib
+  PcdLib
+  PrintLib
+  UefiBootManagerLib
+  UefiBootServicesTableLib
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Guids]
+  gO1AndroidBootFileGuid
+
+[Protocols]
+  gEfiFirmwareVolume2ProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+  gEfiSimpleTextInProtocolGuid
+
+[Pcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdBootManagerMenuFile

@@ -1,0 +1,47 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = O1UfsDxe
+  FILE_GUID                      = A96E6F4C-5160-42D2-90A1-383B6E918701
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 0.1
+  ENTRY_POINT                    = O1UfsEntry
+
+[Sources]
+  O1UfsDxe.c
+  O1UfsCpu.S
+  O1UfsTransport.h
+  O1UfsTask.h
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  MdePkg/MdePkg.dec
+  O1Pkg/O1Pkg.dec
+
+[LibraryClasses]
+  ArmLib
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  DebugLib
+  FdtLib
+  IoLib
+  MemoryAllocationLib
+  PcdLib
+  PrintLib
+  SerialPortLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[Guids]
+  gFdtTableGuid
+  gEfiEventExitBootServicesGuid
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiDevicePathProtocolGuid
+
+[Depex]
+  TRUE

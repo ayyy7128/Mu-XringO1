@@ -1,0 +1,46 @@
+## @file
+#  Read-only Android (Slot _a) Direct Boot Application for XRING O1 (Project Silicium).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010018
+  BASE_NAME                      = O1AndroidBoot
+  FILE_GUID                      = 6F4A9C12-8D31-4E5B-927A-4C1D5E8B3A01
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = O1AndroidBootMain
+
+[Sources]
+  O1AndroidBoot.c
+  O1LinuxJump.S
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  ArmPkg/ArmPkg.dec
+  O1Pkg/O1Pkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  CacheMaintenanceLib
+  IoLib
+  PrintLib
+  DebugLib
+  ArmLib
+  FdtLib
+
+[Guids]
+  gFdtTableGuid
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+  gEfiSimpleTextInProtocolGuid
