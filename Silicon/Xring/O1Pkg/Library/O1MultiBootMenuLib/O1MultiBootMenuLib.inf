@@ -50,3 +50,6 @@
 
 [Pcd]
   gEfiMdeModulePkgTokenSpaceGuid.PcdBootManagerMenuFile
+  gO1PkgTokenSpaceGuid.PcdO1AndroidSlotSuffix
+  gO1PkgTokenSpaceGuid.PcdO1MenuTitle
+  gO1PkgTokenSpaceGuid.PcdO1EnableUefiUsbBoot

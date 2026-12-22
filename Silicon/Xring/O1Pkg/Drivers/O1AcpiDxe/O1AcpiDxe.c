@@ -11,6 +11,7 @@
 #include <Library/UefiLib.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/SimpleFileSystem.h>
+#include <Library/NonDiscoverableDeviceRegistrationLib.h>
 #include "XrAcpi.h"
 
 extern CONST UINT16  mXrUsbComboFw[];
@@ -26,6 +27,9 @@ STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL  *mO1Gop;
 STATIC UINT32           mO1Stage;
 STATIC UINT32           mO1FailCode;
 STATIC UINT32           mO1TcaTcpcPre;
+STATIC EFI_HANDLE       mO1UsbDeviceHandle;
+STATIC BOOLEAN          mO1TcpcPresent;
+STATIC UINT8            mO1TcpcSavedRole;
 
 STATIC
 VOID
@@ -344,6 +348,7 @@ O1LogStage (
 #define O1_GPIO5_BASE           0xEC128100ULL
 #define O1_GPIO6_BASE           0xEC128180ULL
 #define O1_GPIO7_BASE           0xEC128200ULL
+#define O1_I2C6_BASE            0xEC106000ULL
 #define O1_I2C12_BASE           0xEC10C000ULL
 
 #define O1_HSS1_CLKGT0_W1S     0x0000U
@@ -434,7 +439,20 @@ O1LogStage (
 #define O1_PERI_CRG_RST1_RO    0x0118U
 #define O1_PERI_CRG_RST2_W1S   0x0120U
 #define O1_PERI_CRG_RST2_RO    0x0128U
+#define O1_PERI_CRG_I2C6       0x00000040U
 #define O1_PERI_CRG_I2C12      0x00001000U
+
+/* SC660X Type-C TCPC on I2C6 (0x62): forces Host Rp for C-C cables & restores DRP for Android */
+#define O1_SC660X_TCPC_ADDR     0x62U
+#define O1_SC660X_VID           0x311CU
+#define O1_SC660X_PID           0x6600U
+#define O1_TCPC_VID_L           0x00U
+#define O1_TCPC_ROLE_CTRL       0x1AU
+#define O1_TCPC_COMMAND         0x23U
+#define O1_TCPC_CMD_DIS_SNK_VB  0x44U
+#define O1_TCPC_CMD_DIS_SRC_VB  0x66U
+#define O1_TCPC_CMD_SRC_VB_DEF  0x77U
+#define O1_TCPC_CMD_LOOK4CONN   0x99U
 
 #define O1_I2C_CON             0x00U
 #define O1_I2C_TAR             0x04U
@@ -749,14 +767,259 @@ O1Ptn3222Init (
     return FALSE;
   }
 
-  if (!O1Ptn3222Write (0x07U, 0x21U) ||
-      !O1Ptn3222Write (0x08U, 0x64U) ||
+  if (!O1Ptn3222Write (0x05U, 0x11U) ||
+      !O1Ptn3222Write (0x06U, 0x43U) ||
+      !O1Ptn3222Write (0x07U, 0x22U) ||
+      !O1Ptn3222Write (0x08U, 0x66U) ||
       !O1Ptn3222Write (0x0AU, 0x03U)) {
     O1LogPrint ("[O1USB] PTN3222 I2C write failed\n");
     return FALSE;
   }
 
   return TRUE;
+}
+
+STATIC
+BOOLEAN
+O1I2c6EnsureClock (
+  VOID
+  )
+{
+  UINT32  Reg;
+
+  if ((O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_CLKGT1_RO) &
+       O1_PERI_CRG_I2C6) == 0) {
+    O1MmioWrite32 (O1_PERI_CRG_BASE, O1_PERI_CRG_CLKGT1_W1S, O1_PERI_CRG_I2C6);
+  }
+  if ((O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_CLKGT2_RO) &
+       O1_PERI_CRG_I2C6) == 0) {
+    O1MmioWrite32 (O1_PERI_CRG_BASE, O1_PERI_CRG_CLKGT2_W1S, O1_PERI_CRG_I2C6);
+  }
+  if ((O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_RST1_RO) &
+       O1_PERI_CRG_I2C6) == 0) {
+    O1MmioWrite32 (O1_PERI_CRG_BASE, O1_PERI_CRG_RST1_W1S, O1_PERI_CRG_I2C6);
+  }
+  if ((O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_RST2_RO) &
+       O1_PERI_CRG_I2C6) == 0) {
+    O1MmioWrite32 (O1_PERI_CRG_BASE, O1_PERI_CRG_RST2_W1S, O1_PERI_CRG_I2C6);
+  }
+
+  MicroSecondDelay (100);
+  Reg = O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_CLKGT1_RO) &
+        O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_CLKGT2_RO) &
+        O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_RST1_RO) &
+        O1MmioRead32 (O1_PERI_CRG_BASE, O1_PERI_CRG_RST2_RO);
+  return (Reg & O1_PERI_CRG_I2C6) != 0;
+}
+
+STATIC
+BOOLEAN
+O1I2c6SetEnable (
+  IN BOOLEAN  Enable
+  )
+{
+  UINTN  Poll;
+
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_ENABLE, Enable ? 1U : 0U);
+  for (Poll = 0; Poll < 200; Poll++) {
+    if ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_ENABLE_STAT) & 1U) ==
+        (Enable ? 1U : 0U)) {
+      return TRUE;
+    }
+    MicroSecondDelay (10);
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+O1I2c6Prepare (
+  IN UINT8  Addr7
+  )
+{
+  UINTN  Poll;
+
+  for (Poll = 0; Poll < 500; Poll++) {
+    if ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_STATUS) & 0x21U) == 0) {
+      break;
+    }
+    MicroSecondDelay (10);
+  }
+  if ((Poll >= 500) || !O1I2c6SetEnable (FALSE)) {
+    return FALSE;
+  }
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_INTR_MASK, 0);
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_CON, 0x65U);
+  if (O1MmioRead32 (O1_I2C6_BASE, O1_I2C_FS_HCNT) == 0U) {
+    O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_FS_HCNT, 90U);
+    O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_FS_LCNT, 160U);
+  }
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_TAR, Addr7);
+  (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_CLR_INTR);
+  if (!O1I2c6SetEnable (TRUE)) {
+    return FALSE;
+  }
+  for (Poll = 0; Poll < 64; Poll++) {
+    if (O1MmioRead32 (O1_I2C6_BASE, O1_I2C_RXFLR) == 0) {
+      break;
+    }
+    (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_DATA_CMD);
+  }
+  return TRUE;
+}
+
+STATIC
+BOOLEAN
+O1I2c6WriteReg8 (
+  IN UINT8  Addr7,
+  IN UINT8  Register,
+  IN UINT8  Value
+  )
+{
+  BOOLEAN  Aborted;
+  UINTN    Poll;
+
+  if (!O1I2c6EnsureClock () || !O1I2c6Prepare (Addr7)) {
+    return FALSE;
+  }
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_DATA_CMD, Register);
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_DATA_CMD, (UINT32)Value | 0x200U);
+  Aborted = FALSE;
+  for (Poll = 0; Poll < 2000; Poll++) {
+    if ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_RAW_INTR) & (1U << 6)) != 0) {
+      (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_CLR_ABRT);
+      Aborted = TRUE;
+      break;
+    }
+    if (((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_STATUS) & (1U << 2)) != 0) &&
+        ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_STATUS) & 1U) == 0)) {
+      break;
+    }
+    MicroSecondDelay (10);
+  }
+  (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_CLR_INTR);
+  (VOID)O1I2c6SetEnable (FALSE);
+  return !Aborted && (Poll < 2000);
+}
+
+STATIC
+BOOLEAN
+O1I2c6ReadRegBytes (
+  IN  UINT8  Addr7,
+  IN  UINT8  Register,
+  OUT UINT8  *OutBuf,
+  IN  UINTN  Len
+  )
+{
+  UINTN    TxIssued;
+  UINTN    RxReceived;
+  UINTN    Poll;
+  BOOLEAN  Aborted;
+  BOOLEAN  Ok;
+
+  if ((OutBuf == NULL) || (Len == 0) || (Len > 8) ||
+      !O1I2c6EnsureClock () || !O1I2c6Prepare (Addr7)) {
+    return FALSE;
+  }
+
+  O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_DATA_CMD, Register);
+  TxIssued   = 0;
+  RxReceived = 0;
+  Aborted    = FALSE;
+  for (Poll = 0; (RxReceived < Len) && (Poll < 2000); Poll++) {
+    if ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_RAW_INTR) & (1U << 6)) != 0) {
+      (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_CLR_ABRT);
+      Aborted = TRUE;
+      break;
+    }
+    while (TxIssued < Len) {
+      UINT32  Cmd = 0x100U;
+      if (TxIssued == 0) {
+        Cmd |= 0x400U;
+      }
+      if (TxIssued + 1U == Len) {
+        Cmd |= 0x200U;
+      }
+      O1MmioWrite32 (O1_I2C6_BASE, O1_I2C_DATA_CMD, Cmd);
+      TxIssued++;
+    }
+    while ((RxReceived < Len) &&
+           ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_STATUS) & (1U << 3)) != 0)) {
+      OutBuf[RxReceived++] = (UINT8)(O1MmioRead32 (O1_I2C6_BASE, O1_I2C_DATA_CMD) & 0xFFU);
+    }
+    if (RxReceived < Len) {
+      MicroSecondDelay (10);
+    }
+  }
+
+  Ok = FALSE;
+  if (!Aborted && (RxReceived == Len)) {
+    for (Poll = 0; Poll < 1000; Poll++) {
+      if ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_RAW_INTR) & (1U << 6)) != 0) {
+        (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_CLR_ABRT);
+        break;
+      }
+      if (((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_RAW_INTR) & (1U << 9)) != 0) &&
+          ((O1MmioRead32 (O1_I2C6_BASE, O1_I2C_STATUS) & (1U << 5)) == 0)) {
+        Ok = TRUE;
+        break;
+      }
+      MicroSecondDelay (10);
+    }
+  }
+
+  (VOID)O1MmioRead32 (O1_I2C6_BASE, O1_I2C_CLR_INTR);
+  (VOID)O1I2c6SetEnable (FALSE);
+  return Ok;
+}
+
+STATIC
+VOID
+O1UsbTypecForceSource (
+  VOID
+  )
+{
+  UINT8   IdBuf[4];
+  UINT16  Vid;
+  UINT16  Pid;
+  UINT8   SavedRole;
+  UINT32  OtgEnBit;
+
+  mO1TcpcPresent   = FALSE;
+  mO1TcpcSavedRole = 0x4AU;
+
+  if (!O1I2c6ReadRegBytes (O1_SC660X_TCPC_ADDR, O1_TCPC_VID_L, IdBuf, 4U)) {
+    O1LogPrint ("[O1USB] SC660X TCPC read ID failed\n");
+    return;
+  }
+  Vid = (UINT16)((UINT16)IdBuf[0] | ((UINT16)IdBuf[1] << 8));
+  Pid = (UINT16)((UINT16)IdBuf[2] | ((UINT16)IdBuf[3] << 8));
+  if ((Vid != O1_SC660X_VID) || (Pid != O1_SC660X_PID)) {
+    O1LogPrint ("[O1USB] SC660X unexpected ID %04x:%04x\n", Vid, Pid);
+    return;
+  }
+
+  SavedRole = 0x4AU;
+  (VOID)O1I2c6ReadRegBytes (O1_SC660X_TCPC_ADDR, O1_TCPC_ROLE_CTRL, &SavedRole, 1U);
+  mO1TcpcSavedRole = SavedRole;
+  mO1TcpcPresent   = TRUE;
+
+  /* ErrorRecovery detach pulse: drop OTG GPIOs + CC Open/Open for 250ms so any
+   * already-attached C-C DRP peer exits Host+Source mode cleanly before we present Rp. */
+  OtgEnBit = FixedPcdGet32 (PcdO1UsbOtgEnGpio7Bit);
+  if (OtgEnBit < 32U) {
+    O1GpioSetOutput (O1_GPIO7_BASE, OtgEnBit, FALSE);
+  }
+  O1GpioSetOutput (O1_GPIO6_BASE, O1_GPIO_210_BIT, FALSE);
+  (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_COMMAND, O1_TCPC_CMD_DIS_SRC_VB);
+  (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_COMMAND, O1_TCPC_CMD_DIS_SNK_VB);
+  (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_ROLE_CTRL, 0x0FU);
+  MicroSecondDelay (250000);
+
+  /* Present Rp (1.5A) on both CC1 & CC2 (DRP=0, RP=01, CC2=01, CC1=01 -> 0x15) */
+  (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_ROLE_CTRL, 0x15U);
+  (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_COMMAND, O1_TCPC_CMD_SRC_VB_DEF);
+  MicroSecondDelay (50000);
 }
 
 STATIC
@@ -1309,8 +1572,12 @@ O1UsbHostInitInner (
     return FALSE;
   }
 
-  O1LogStage ("[O1USB] 7 OTG 5V");
+  O1LogStage ("[O1USB] 7 OTG 5V + TypeC Rp");
+  O1UsbTypecForceSource ();
   O1UsbSetOtgPower ();
+  if (mO1TcpcPresent) {
+    MicroSecondDelay (300000);
+  }
 
   O1LogStage ("[O1USB] 8 VBUS/ctrl reset");
   Reg = O1Read32 (O1_USB_SCTRL_BASE, O1_USBS_VBUS_CC_SEL);
@@ -1445,8 +1712,12 @@ STATIC EFI_EXIT_BOOT_SERVICES  mO1OrigExitBootServices = NULL;
 STATIC BOOLEAN                 mO1PgPatched            = FALSE;
 STATIC UINT8                   mO1MemMapBuf[65536];
 
-#define O1_EBS_XOR_KEY         0x5A5A5A5AU
-#define O1_EBS_ALL_PATCH_MASK  0x01FFU
+#define O1_EBS_XOR_KEY          0x5A5A5A5AU
+#define O1_EBS_RULE_COUNT       15U
+#define O1_EBS_25H2_MASK        0x01FFU
+#define O1_EBS_26300_MASK       ((1U << 0) | (1U << 5) | (0x3FU << 9))
+#define O1_EBS_IS_COMPLETE(m)   ((((m) & O1_EBS_25H2_MASK) == O1_EBS_25H2_MASK) || \
+                                 (((m) & O1_EBS_26300_MASK) == O1_EBS_26300_MASK))
 
 typedef struct {
   UINT32  BitMask;
@@ -1455,7 +1726,7 @@ typedef struct {
   UINT32  ReplXor[15];
 } O1_EBS_PATCH_RULE;
 
-STATIC CONST O1_EBS_PATCH_RULE  mO1EbsRules[9] = {
+STATIC CONST O1_EBS_PATCH_RULE  mO1EbsRules[O1_EBS_RULE_COUNT] = {
   /* [0] RVA 0xB76078: PatchGuard root init bypass (cbnz w9, +8 -> b +0x18) */
   {
     (1U << 0), 15,
@@ -1567,7 +1838,7 @@ STATIC CONST O1_EBS_PATCH_RULE  mO1EbsRules[9] = {
       0, 0, 0xD5382008U ^ O1_EBS_XOR_KEY, 0, 0
     }
   },
-  /* [8] RVA 0x4376C8: TLB shootdown ASID read #3 — mrs x8, ttbr0_el1 */
+  /* [8] 25H2 RVA 0x4376C8: TLB shootdown ASID read #3 — mrs x8, ttbr0_el1 */
   {
     (1U << 8), 5,
     {
@@ -1576,6 +1847,78 @@ STATIC CONST O1_EBS_PATCH_RULE  mO1EbsRules[9] = {
     },
     {
       0, 0, 0xD5382008U ^ O1_EBS_XOR_KEY, 0, 0
+    }
+  },
+  /* --- Windows 11 Build 26300 (26H1) additional signatures (shares [0] PG & [5] KiRestoreArchitecturalState) --- */
+  /* [9] Build 26300 RVA 0xAA2BA4: KiSystemStartup — clear TCR_EL1.A1 (bit 22) on BSP & all APs */
+  {
+    (1U << 9), 9,
+    {
+      0xA9007BFDU ^ O1_EBS_XOR_KEY, 0x910003FDU ^ O1_EBS_XOR_KEY, 0xAA0003F4U ^ O1_EBS_XOR_KEY,
+      0xF0001B28U ^ O1_EBS_XOR_KEY, 0xF9059514U ^ O1_EBS_XOR_KEY, 0xD2800008U ^ O1_EBS_XOR_KEY,
+      0xF90003E8U ^ O1_EBS_XOR_KEY, 0x910023E8U ^ O1_EBS_XOR_KEY, 0xF900011FU ^ O1_EBS_XOR_KEY
+    },
+    {
+      0xA9007FFFU ^ O1_EBS_XOR_KEY, 0, 0, 0, 0,
+      0xD5382048U ^ O1_EBS_XOR_KEY, 0x9269F908U ^ O1_EBS_XOR_KEY,
+      0xD5182048U ^ O1_EBS_XOR_KEY, 0xD5033FDFU ^ O1_EBS_XOR_KEY
+    }
+  },
+  /* [10] Build 26300 (all 9 sites: KxSwapProcess + KclAsidInitialize + 7 inlined): BBM ASID=0 via TTBR0_EL1 */
+  {
+    (1U << 10), 3,
+    {
+      0x91200108U ^ O1_EBS_XOR_KEY, 0xD5182028U ^ O1_EBS_XOR_KEY, 0xD5033FDFU ^ O1_EBS_XOR_KEY
+    },
+    {
+      0xD503201FU ^ O1_EBS_XOR_KEY, 0xD5182008U ^ O1_EBS_XOR_KEY, 0
+    }
+  },
+  /* [11] Build 26300 (all 9 sites): write TTBR1 (ASID=0) before TTBR0 (newAsid) */
+  {
+    (1U << 11), 7,
+    {
+      0xAA09C148U ^ O1_EBS_XOR_KEY, 0xD5182008U ^ O1_EBS_XOR_KEY, 0xD5033FDFU ^ O1_EBS_XOR_KEY,
+      0x91200148U ^ O1_EBS_XOR_KEY, 0xAA09C108U ^ O1_EBS_XOR_KEY, 0xD5182028U ^ O1_EBS_XOR_KEY,
+      0xD5033FDFU ^ O1_EBS_XOR_KEY
+    },
+    {
+      0x91200148U ^ O1_EBS_XOR_KEY, 0xD5182028U ^ O1_EBS_XOR_KEY, 0,
+      0xAA09C148U ^ O1_EBS_XOR_KEY, 0xD503201FU ^ O1_EBS_XOR_KEY, 0xD5182008U ^ O1_EBS_XOR_KEY,
+      0
+    }
+  },
+  /* [12] Build 26300 RVA 0x26EB70: TLB shootdown ASID read #1 — mrs x8, ttbr0_el1 */
+  {
+    (1U << 12), 5,
+    {
+      0xD503369FU ^ O1_EBS_XOR_KEY, 0x710006DFU ^ O1_EBS_XOR_KEY, 0x540009A1U ^ O1_EBS_XOR_KEY,
+      0xD5382028U ^ O1_EBS_XOR_KEY, 0xD370FD01U ^ O1_EBS_XOR_KEY
+    },
+    {
+      0, 0, 0, 0xD5382008U ^ O1_EBS_XOR_KEY, 0
+    }
+  },
+  /* [13] Build 26300 RVA 0x29C3F4: TLB shootdown ASID read #2 — mrs x8, ttbr0_el1 */
+  {
+    (1U << 13), 5,
+    {
+      0x7100001FU ^ O1_EBS_XOR_KEY, 0x7A411800U ^ O1_EBS_XOR_KEY, 0x54000221U ^ O1_EBS_XOR_KEY,
+      0xD5382028U ^ O1_EBS_XOR_KEY, 0xD370FD00U ^ O1_EBS_XOR_KEY
+    },
+    {
+      0, 0, 0, 0xD5382008U ^ O1_EBS_XOR_KEY, 0
+    }
+  },
+  /* [14] Build 26300 RVA 0x4351D4: TLB shootdown ASID read #3 — mrs x8, ttbr0_el1 */
+  {
+    (1U << 14), 5,
+    {
+      0x8B354E83U ^ O1_EBS_XOR_KEY, 0x710006FFU ^ O1_EBS_XOR_KEY, 0x54001321U ^ O1_EBS_XOR_KEY,
+      0xD5382028U ^ O1_EBS_XOR_KEY, 0xD370FD01U ^ O1_EBS_XOR_KEY
+    },
+    {
+      0, 0, 0, 0xD5382008U ^ O1_EBS_XOR_KEY, 0
     }
   }
 };
@@ -1620,7 +1963,7 @@ O1ScanAndPatchKernelRange (
   IN UINT64  End
   )
 {
-  UINT32           FirstWords[9];
+  UINT32           FirstWords[O1_EBS_RULE_COUNT];
   volatile UINT32  *Ptr;
   volatile UINT32  *EndPtr;
   UINT32           HitMask;
@@ -1628,10 +1971,10 @@ O1ScanAndPatchKernelRange (
   UINTN            RuleIdx;
   UINTN            WordIdx;
 
-  if ((End <= Start) || ((End - Start) < 60ULL)) {
+  if ((End <= Start) || ((End - Start) < 12ULL)) {
     return 0;
   }
-  for (RuleIdx = 0; RuleIdx < 9; RuleIdx++) {
+  for (RuleIdx = 0; RuleIdx < O1_EBS_RULE_COUNT; RuleIdx++) {
     FirstWords[RuleIdx] = mO1EbsRules[RuleIdx].SigXor[0] ^ O1_EBS_XOR_KEY;
   }
 
@@ -1642,9 +1985,9 @@ O1ScanAndPatchKernelRange (
   HitMask     = 0;
   AnyModified = FALSE;
 
-  while ((Ptr + 5) <= EndPtr) {
+  while ((Ptr + 3) <= EndPtr) {
     UINT32  W0 = Ptr[0];
-    for (RuleIdx = 0; RuleIdx < 9; RuleIdx++) {
+    for (RuleIdx = 0; RuleIdx < O1_EBS_RULE_COUNT; RuleIdx++) {
       CONST O1_EBS_PATCH_RULE  *Rule;
       BOOLEAN                  Match;
 
@@ -1730,7 +2073,7 @@ O1PatchWindowsKernelAtEbs (
   }
 
   HitMask = 0;
-  for (Pass = 0; (Pass < 2) && ((HitMask & O1_EBS_ALL_PATCH_MASK) != O1_EBS_ALL_PATCH_MASK); Pass++) {
+  for (Pass = 0; (Pass < 2) && !O1_EBS_IS_COMPLETE (HitMask); Pass++) {
     UINTN  Offset;
     for (Offset = 0; Offset + DescSize <= MapSize; Offset += DescSize) {
       EFI_MEMORY_DESCRIPTOR  *Desc = (EFI_MEMORY_DESCRIPTOR *)(mO1MemMapBuf + Offset);
@@ -1793,6 +2136,17 @@ O1UsbTeardownForAndroid (
     O1GpioSetOutput (O1_GPIO7_BASE, OtgEnBit, FALSE);
   }
   O1GpioSetOutput (O1_GPIO6_BASE, O1_GPIO_210_BIT, FALSE);
+  if (mO1TcpcPresent) {
+    UINT8  RestoreRole = mO1TcpcSavedRole;
+    if ((RestoreRole == 0x15U) || (RestoreRole == 0x05U) || (RestoreRole == 0x0FU)) {
+      RestoreRole = 0x4AU; /* DRP + Rd/Rd default */
+    }
+    (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_COMMAND, O1_TCPC_CMD_DIS_SRC_VB);
+    (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_ROLE_CTRL, RestoreRole);
+    if ((RestoreRole & 0x40U) != 0U) {
+      (VOID)O1I2c6WriteReg8 (O1_SC660X_TCPC_ADDR, O1_TCPC_COMMAND, O1_TCPC_CMD_LOOK4CONN);
+    }
+  }
 
   O1UsbControllerReset (TRUE);
   Reg = O1Read32 (O1_USB_SCTRL_BASE, O1_USBS_VBUS_CC_SEL);
@@ -1804,6 +2158,31 @@ O1UsbTeardownForAndroid (
 
   O1MmioWrite32 (O1_USB_HSS1_BASE, O1_HSS1_RST0_W1C, O1_HSS1_RST0_USB_ALL);
   MicroSecondDelay (5000);
+}
+
+STATIC
+VOID
+O1DisableWdtForWindows (
+  VOID
+  )
+{
+  UINT32  Clk0;
+  UINT32  Rst0;
+
+  Clk0 = O1MmioRead32 (O1_PERI_CRG_BASE, 0x0008U);
+  Rst0 = O1MmioRead32 (O1_PERI_CRG_BASE, 0x0108U);
+  if (((Clk0 & 0x03000000U) == 0x03000000U) &&
+      ((Rst0 & 0x02800000U) == 0x02800000U))
+  {
+    /* Extend DW_APB_WDT0 to max timeout & clear RMOD before asserting CRG reset/clock-gate */
+    O1MmioWrite32 (0x0EC00C000ULL, 0x04U, 0xFFU);
+    O1MmioWrite32 (0x0EC00C000ULL, 0x00U, O1MmioRead32 (0x0EC00C000ULL, 0x00U) & ~2U);
+    O1MmioWrite32 (0x0EC00C000ULL, 0x0CU, 0x76U);
+    MemoryFence ();
+    O1MmioWrite32 (O1_PERI_CRG_BASE, 0x0104U, 0x02800000U); /* rst_clr */
+    O1MmioWrite32 (O1_PERI_CRG_BASE, 0x0004U, 0x03000000U); /* clk_clr */
+    MemoryFence ();
+  }
 }
 
 STATIC
@@ -1824,11 +2203,14 @@ O1ExitBootServicesHook (
     }
     return EbsStatus;
   }
+  if (FixedPcdGetBool (PcdO1DisableWdtForWindows)) {
+    O1DisableWdtForWindows ();
+  }
   if (!mO1PgPatched) {
     UINT32  HitMask = O1PatchWindowsKernelAtEbs ();
-    if (HitMask == O1_EBS_ALL_PATCH_MASK) {
+    if (O1_EBS_IS_COMPLETE (HitMask)) {
       mO1PgPatched = TRUE;
-      O1DrawFbMarker (0xFF00FFFFU); /* Bright cyan 24x24 square = All 9 SMP+PG patches hit */
+      O1DrawFbMarker (0xFF00FFFFU); /* Bright cyan 24x24 square = All SMP+PG patches hit (25H2 or 26300) */
     } else if (HitMask != 0) {
       mO1PgPatched = TRUE;
       O1DrawFbMarker (0xFF00FF00U); /* Bright green = Partial hit */
@@ -1894,13 +2276,37 @@ O1OnReadyToBoot (
   O1GfxStage ();
   O1LogInit ();
   O1LogStage ("[O1USB] v54g ReadyToBoot enter");
-  mO1XhciReady = O1UsbHostInit ();
+  if (!mO1XhciReady) {
+    mO1XhciReady = O1UsbHostInit ();
+  }
   O1LogPrint ("[O1USB] XHCI ready=%u\n", mO1XhciReady);
   DEBUG ((DEBUG_ERROR, "[O1Acpi] v54g XHCI=%u -> XrInstallAcpiTables\n", mO1XhciReady));
   XrAcpiSelectXhci (mO1XhciReady);
   Status = XrInstallAcpiTables ();
   O1LogPrint ("[O1USB] ACPI install=%r\n", Status);
   DEBUG ((DEBUG_ERROR, "[O1Acpi] XrInstallAcpiTables: %r\n", Status));
+}
+
+STATIC
+VOID
+O1UsbRegisterXhci (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  Status = RegisterNonDiscoverableMmioDevice (
+             0,
+             NonDiscoverableDeviceTypeXhci,
+             NonDiscoverableDeviceDmaTypeNonCoherent,
+             NULL,
+             &mO1UsbDeviceHandle,
+             1,
+             (UINTN)0xE1AC0000ULL,
+             (UINTN)0x10000ULL
+             );
+  O1LogPrint ("[O1USB] XHCI register=%r\n", Status);
+  DEBUG ((DEBUG_ERROR, "[O1Acpi] XHCI non-discoverable register: %r\n", Status));
 }
 
 EFI_STATUS
@@ -1922,6 +2328,12 @@ O1AcpiDxeInitialize (
   O1GfxStage ();
   O1LogInit ();
   O1LogStage ("[O1USB] v54g DXE enter");
+  if (FixedPcdGetBool (PcdO1EnableUefiUsbBoot)) {
+    mO1XhciReady = O1UsbHostInit ();
+    if (mO1XhciReady) {
+      O1UsbRegisterXhci ();
+    }
+  }
   Status = EfiCreateEventReadyToBootEx (TPL_CALLBACK, O1OnReadyToBoot, NULL, &mO1ReadyToBootEvent);
   DEBUG ((DEBUG_ERROR, "[O1Acpi] Deferred USB/ACPI to ReadyToBoot: %r\n", Status));
   return EFI_SUCCESS;

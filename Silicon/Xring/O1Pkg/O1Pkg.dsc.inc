@@ -37,6 +37,7 @@
   gSiliciumPkgTokenSpaceGuid.PcdSmbiosProcessorPartNumber|"O1"
 
 [LibraryClasses]
+  NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
 !if $(TARGET) == DEBUG
   SerialPortLib|O1Pkg/Library/O1RamLogLib/O1RamLogLib.inf
   DebugLib|MdePkg/Library/BaseDebugLibSerialPort/BaseDebugLibSerialPort.inf

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
- * O1MultiBootMenuLib.c — Xiaomi Pad 7 Ultra (jinghu) Multi-Boot Graphical Selector (Clean Production Build)
+ * O1MultiBootMenuLib.c — XRING O1 Multi-Boot Graphical Selector (Clean Production Build)
  *
  * Displays a centered, high-DPI scaled multi-OS menu on every boot:
  *   [1] WINDOWS 11 ARM64 (ESP)     - default, auto-boots after 5s countdown
- *   [2] ANDROID HYPEROS (SLOT _A)  - direct read-only boot via O1AndroidBoot.efi
+ *   [2] ANDROID HYPEROS (SLOT _X)  - direct read-only boot via O1AndroidBoot.efi (PcdO1AndroidSlotSuffix)
  *   [3] POWER OFF                  - clean shutdown
  *
  * Debug/PStore items (ANDROID DEBUG WDT-PSTORE / VIEW PSTORE LOG) removed for production use.
@@ -271,6 +271,18 @@ DrawTextScaled (
 }
 
 STATIC
+UINTN
+MenuSlotLetterUpper (
+  IN CONST CHAR8  *Suffix
+  )
+{
+  if ((Suffix != NULL) && (Suffix[0] != '\0') && (Suffix[1] >= 'a') && (Suffix[1] <= 'z')) {
+    return (UINTN)(Suffix[1] - 'a' + 'A');
+  }
+  return ((Suffix != NULL) && (Suffix[0] != '\0')) ? (UINTN)Suffix[1] : (UINTN)'A';
+}
+
+STATIC
 VOID
 DrawMenuScreen (
   IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop,
@@ -280,11 +292,10 @@ DrawMenuScreen (
   IN CONST CHAR8                   *StatusLine OPTIONAL
   )
 {
-  STATIC CONST CHAR8  *Items[MENU_ITEM_COUNT] = {
-    "1. WINDOWS 11 ARM64 (ESP)",
-    "2. ANDROID HYPEROS (SLOT _A)",
-    "3. POWER OFF"
-  };
+  CONST CHAR8                    *Items[MENU_ITEM_COUNT];
+  CONST CHAR8                    *SlotSuffix;
+  CONST CHAR8                    *Title;
+  CHAR8                          AndroidItem[48];
   UINTN                          W;
   UINTN                          H;
   UINTN                          MinDim;
@@ -312,10 +323,17 @@ DrawMenuScreen (
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  ColNormFg;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  ColAccent;
 
-  /* Auto-detect landscape (3200x2136) or portrait (2136x3200) on jinghu */
+  /* Auto-detect landscape (3200x2136) or portrait (2136x3200 / 1440x3200) */
   W      = Gop->Mode->Info->HorizontalResolution;
   H      = Gop->Mode->Info->VerticalResolution;
   MinDim = (W < H) ? W : H;
+
+  SlotSuffix = (CONST CHAR8 *)FixedPcdGetPtr (PcdO1AndroidSlotSuffix);
+  Title      = (CONST CHAR8 *)FixedPcdGetPtr (PcdO1MenuTitle);
+  Items[0]   = "1. WINDOWS 11 ARM64 (ESP)";
+  AsciiSPrint (AndroidItem, sizeof (AndroidItem), "2. ANDROID HYPEROS (SLOT _%c)", MenuSlotLetterUpper (SlotSuffix));
+  Items[1]   = AndroidItem;
+  Items[2]   = "3. POWER OFF";
 
   /* Fit whole menu within card width: longest item ~30 chars => 30*8*Scale + 140 <= CardW (88% W) */
   Scale = 2U;
@@ -361,7 +379,7 @@ DrawMenuScreen (
 
   /* Header */
   DrawTextScaled (Gop, CardX + 48U, CardY + HeaderOff / 2U, Scale, ColTitle, ColCard,
-                  "XIAOMI PAD 7 ULTRA - MULTI BOOT");
+                  Title);
   DrawTextScaled (Gop, CardX + 48U, CardY + HeaderOff / 2U + 8U * Scale + 20U, SubScale,
                   ColSub, ColCard, "VOL+/VOL- SELECT   POWER CONFIRM");
   FillRect (Gop, CardX + 40U, CardY + HeaderOff, CardW - 80U, 4U, ColBg);
@@ -474,12 +492,17 @@ RunO1MultiBootMenu (
   UINTN                         LastShownSec = MENU_AUTO_SECONDS;
   BOOLEAN                       NeedRedraw   = TRUE;
   BOOLEAN                       ClearedBg    = FALSE;
+  CHAR8                         LoadingLine[48];
 
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status) || (Gop == NULL)) {
     return;
   }
 
+  /* Ensure USB storage & ConIn devices are bound when UEFI USB boot is enabled */
+  if (FixedPcdGetBool (PcdO1EnableUefiUsbBoot)) {
+    EfiBootManagerConnectAll ();
+  }
   /* Ensure ConIn devices (PMIC keys + USB keyboard) are bound even when PcdConInConnectOnDemand=TRUE */
   (VOID)EfiBootManagerConnectConsoleVariable (ConIn);
   FeedWatchdog ();
@@ -538,7 +561,13 @@ RunO1MultiBootMenu (
           (VOID)DisplayBootGraphic (BG_SYSTEM_LOGO);
           return;
         } else if (Selected == 1) {
-          DrawMenuScreen (Gop, Selected, FALSE, 0, "LOADING ANDROID SLOT _A...");
+          AsciiSPrint (
+            LoadingLine,
+            sizeof (LoadingLine),
+            "LOADING ANDROID SLOT _%c...",
+            MenuSlotLetterUpper ((CONST CHAR8 *)FixedPcdGetPtr (PcdO1AndroidSlotSuffix))
+            );
+          DrawMenuScreen (Gop, Selected, FALSE, 0, LoadingLine);
           gBS->Stall (150000);
           *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = 0ULL;
           (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);

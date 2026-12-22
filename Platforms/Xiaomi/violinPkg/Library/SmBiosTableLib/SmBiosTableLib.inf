@@ -1,0 +1,14 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = ViolinSmBiosTableLib
+  FILE_GUID                      = 7A4E71B2-55C1-4D93-9E27-250320000741
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = SmBiosTableLib|DXE_DRIVER
+
+[Sources]
+  SmBiosTableLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec

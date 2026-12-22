@@ -32,9 +32,12 @@
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
+  NonDiscoverableDeviceRegistrationLib
 
 [FixedPcd]
   gO1PkgTokenSpaceGuid.PcdO1UsbOtgEnGpio7Bit
+  gO1PkgTokenSpaceGuid.PcdO1DisableWdtForWindows
+  gO1PkgTokenSpaceGuid.PcdO1EnableUefiUsbBoot
   gArmTokenSpaceGuid.PcdSystemMemoryBase
   gArmTokenSpaceGuid.PcdSystemMemorySize
 
