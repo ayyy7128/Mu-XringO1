@@ -25,3 +25,9 @@
   gO1PkgTokenSpaceGuid.PcdO1RamoopsConsoleBase|0xA0040000|UINT64|0x00000005
   gO1PkgTokenSpaceGuid.PcdO1RamoopsConsoleSize|0x00080000|UINT32|0x00000006
   gO1PkgTokenSpaceGuid.PcdO1UsbOtgEnGpio7Bit|14|UINT32|0x00000007
+  # Android fallback slot suffix and multi-boot menu title (board overrideable; jinghu=_a, violin=_b)
+  gO1PkgTokenSpaceGuid.PcdO1AndroidSlotSuffix|"_a"|VOID*|0x00000008
+  gO1PkgTokenSpaceGuid.PcdO1MenuTitle|"XIAOMI PAD 7 ULTRA - MULTI BOOT"|VOID*|0x00000009
+  # Optional board-gated behaviors (FALSE by default to preserve jinghu/dijun behavior)
+  gO1PkgTokenSpaceGuid.PcdO1DisableWdtForWindows|FALSE|BOOLEAN|0x0000000A
+  gO1PkgTokenSpaceGuid.PcdO1EnableUefiUsbBoot|FALSE|BOOLEAN|0x0000000B

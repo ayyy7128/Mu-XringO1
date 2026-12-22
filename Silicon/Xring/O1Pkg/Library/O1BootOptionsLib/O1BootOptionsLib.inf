@@ -1,5 +1,5 @@
 ## @file
-#  XRING O1 Platform Boot Options Library (registers Android Slot _a in SI Boot Manager).
+#  XRING O1 Platform Boot Options Library (registers the Android slot from PcdO1AndroidSlotSuffix in SI Boot Manager).
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -24,6 +24,11 @@
 [LibraryClasses]
   MemoryAllocationLib
   BaseMemoryLib
+  PcdLib
+  PrintLib
 
 [Guids]
   gO1AndroidBootFileGuid
+
+[Pcd]
+  gO1PkgTokenSpaceGuid.PcdO1AndroidSlotSuffix
