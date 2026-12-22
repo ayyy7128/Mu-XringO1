@@ -35,6 +35,11 @@
 - 驱动源码与适配矩阵：[ayyy7128/O1-WoA-Drivers](https://github.com/ayyy7128/O1-WoA-Drivers)
 - GPT 防砖护栏、安装与双系统指南：[ayyy7128/O1-WoA-Guides](https://github.com/ayyy7128/O1-WoA-Guides)
 
+## 致谢
+
+- 感谢 [@ChaYeWuu](https://github.com/ChaYeWuu) 贡献小米平板 7S Pro（`violin` / `O81A`）完整板级支持、SC660X Type-C USB Host（C-C 线强制 Rp Host 与 Android 切槽恢复 DRP）、ARM64 Image 头 BootShim 适配，以及 Windows 11 Build 26300 ExitBootServices 内核补丁（PR [#1](https://github.com/ayyy7128/Mu-XringO1/pull/1)）。
+- 感谢 [Project Silicium](https://github.com/Project-Silicium/Mu-Silicium) 与 EDK2 / Project Mu 上游社区提供的 ARM64 UEFI 基础设施。
+
 ## 开源协议与免责声明
 
 - **开源协议**：本项目基于 `BSD-2-Clause-Patent` 协议开源（与 EDK2 / Project Silicium 保持一致），详见 [LICENSE](LICENSE)。
