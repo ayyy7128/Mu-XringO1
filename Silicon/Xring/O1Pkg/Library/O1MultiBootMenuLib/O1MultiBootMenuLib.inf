@@ -42,6 +42,7 @@
 
 [Guids]
   gO1AndroidBootFileGuid
+  gO1LinuxBootFileGuid
 
 [Protocols]
   gEfiFirmwareVolume2ProtocolGuid

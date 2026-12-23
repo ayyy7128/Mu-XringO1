@@ -1,5 +1,5 @@
 ## @file
-#  Read-only Android (slot from PcdO1AndroidSlotSuffix) Direct Boot Application for XRING O1 (Project Silicium).
+#  Read-only Android (Auto Slot + Dual-Slot UEFI ESP Fallback) Direct Boot Application for XRING O1.
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -30,21 +30,22 @@
   BaseLib
   BaseMemoryLib
   MemoryAllocationLib
+  PcdLib
   CacheMaintenanceLib
   IoLib
   PrintLib
   DebugLib
   ArmLib
   FdtLib
-  PcdLib
 
 [Guids]
   gFdtTableGuid
 
 [Protocols]
   gEfiBlockIoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextInProtocolGuid
 
-[Pcd]
+[FixedPcd]
   gO1PkgTokenSpaceGuid.PcdO1AndroidSlotSuffix

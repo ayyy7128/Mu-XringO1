@@ -49,7 +49,7 @@
 
   # Multi-boot: violin stock HyperOS resides on _b while UEFI is tested on inactive _a
   gO1PkgTokenSpaceGuid.PcdO1AndroidSlotSuffix|"_b"
-  gO1PkgTokenSpaceGuid.PcdO1MenuTitle|"XIAOMI PAD 7S PRO - MULTI BOOT"
+  gO1PkgTokenSpaceGuid.PcdO1MenuTitle|"XIAOMI PAD 7S PRO - MULTI BOOT (BY AYYY)"
   gO1PkgTokenSpaceGuid.PcdO1DisableWdtForWindows|TRUE
   gO1PkgTokenSpaceGuid.PcdO1EnableUefiUsbBoot|TRUE
 
@@ -72,6 +72,7 @@
   O1Pkg/Drivers/O1AcpiDxe/O1AcpiDxe.inf
   O1Pkg/Drivers/O1UfsDxe/O1UfsDxe.inf
   O1Pkg/Applications/O1AndroidBoot/O1AndroidBoot.inf
+  O1Pkg/Applications/O1LinuxBoot/O1LinuxBoot.inf
   MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
   MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf

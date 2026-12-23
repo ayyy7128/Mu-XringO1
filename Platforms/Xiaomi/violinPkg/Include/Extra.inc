@@ -10,6 +10,7 @@
   INF MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
   INF PcBdsPkg/MsBootPolicy/MsBootPolicy.inf
   INF O1Pkg/Applications/O1AndroidBoot/O1AndroidBoot.inf
+  INF O1Pkg/Applications/O1LinuxBoot/O1LinuxBoot.inf
 
   #
   # RAW Files

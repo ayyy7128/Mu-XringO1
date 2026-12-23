@@ -1,0 +1,6 @@
+id=o1_esp_boot_sync
+name=O1 ESP Android Boot Sync
+version=v1.0
+versionCode=100
+author=AYYY
+description=自动识别当前安卓槽位与 ESP 分区，将当前槽位 boot.img 部署到 ESP (\EFI\Android\boot.img)，支持 KSU 操作按钮与 o1-sync-boot 手动同步。

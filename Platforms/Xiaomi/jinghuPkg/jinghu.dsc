@@ -48,6 +48,7 @@
   gO1PkgTokenSpaceGuid.PcdO1UsbOtgEnGpio7Bit|14
 
   # Multi-boot menu handles its own 5s countdown
+  gO1PkgTokenSpaceGuid.PcdO1MenuTitle|"XIAOMI PAD 7 ULTRA - MULTI BOOT (BY AYYY)"
   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|0
 
 [LibraryClasses]
@@ -65,3 +66,4 @@
   O1Pkg/Drivers/O1AcpiDxe/O1AcpiDxe.inf
   O1Pkg/Drivers/O1UfsDxe/O1UfsDxe.inf
   O1Pkg/Applications/O1AndroidBoot/O1AndroidBoot.inf
+  O1Pkg/Applications/O1LinuxBoot/O1LinuxBoot.inf

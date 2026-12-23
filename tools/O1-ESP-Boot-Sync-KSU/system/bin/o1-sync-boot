@@ -1,0 +1,3 @@
+#!/system/bin/sh
+# 手动同步命令：o1-sync-boot [--slot a|b] [--esp /dev/block/...]
+exec sh /data/adb/modules/o1_esp_boot_sync/sync_boot.sh "$@"

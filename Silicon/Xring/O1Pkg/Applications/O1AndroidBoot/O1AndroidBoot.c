@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
- * O1AndroidBoot.c — Read-only Android Direct Boot Application for XRING O1.
+ * O1AndroidBoot.c — Read-only Android (Slot _a) Direct Boot Application for XRING O1.
  *
- * Boots stock/KernelSU Android from LUN 2 (boot + vendor_boot + init_boot of the
- * suffix in PcdO1AndroidSlotSuffix) while staying on the UEFI slot (Project
- * Silicium), without touching GPT or switching slots.
+ * Boots stock/KernelSU Android from LUN 2 (boot_a + vendor_boot_a + init_boot_a)
+ * while staying on Slot _b (Project Silicium), without touching GPT or switching slots.
  */
 
 #include <Uefi.h>
@@ -22,6 +21,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/SimpleFileSystem.h>
 #include <Protocol/SimpleTextIn.h>
 
 #define O1_SKIP_WIN_EBS_ADDR    0x100480010ULL
@@ -67,27 +67,6 @@ typedef struct {
   UINT64  LastLba;
   BOOLEAN Found;
 } O1_GPT_PART;
-
-STATIC
-CONST CHAR8 *
-O1SlotSuffix (
-  VOID
-  )
-{
-  return (CONST CHAR8 *)FixedPcdGetPtr (PcdO1AndroidSlotSuffix);
-}
-
-STATIC
-VOID
-BuildSlotName (
-  OUT CHAR16       *Name,
-  IN  UINTN        NameSize,
-  IN  CONST CHAR16 *Base,
-  IN  CONST CHAR8  *Suffix
-  )
-{
-  UnicodeSPrint (Name, NameSize, L"%s%a", Base, Suffix);
-}
 
 STATIC
 UINT32
@@ -217,7 +196,7 @@ ReadBe64 (
   return ((UINT64)ReadBe32 (Ptr) << 32) | (UINT64)ReadBe32 (Ptr + 4);
 }
 
-/* ---------- Minimal self-contained SHA-256 for target-slot vbmeta chain digest ---------- */
+/* ---------- Minimal self-contained SHA-256 for Slot _a vbmeta chain digest ---------- */
 typedef struct {
   UINT32  H[8];
   UINT64  TotalBytes;
@@ -419,6 +398,7 @@ SetOrReplaceBootconfigKey (
 STATIC
 EFI_STATUS
 LocateLun2AndPartitions (
+  IN  CHAR8                  TargetSlotChar,
   OUT EFI_BLOCK_IO_PROTOCOL  **OutBlockIo,
   OUT O1_GPT_PART            *BootA,
   OUT O1_GPT_PART            *InitBootA,
@@ -460,13 +440,6 @@ LocateLun2AndPartitions (
     UINT64                 EntryLba;
     UINT32                 ReadBlocks;
     UINT32                 EIdx;
-    CHAR16                 BootName[32];
-    CHAR16                 InitBootName[32];
-    CHAR16                 VendorBootName[32];
-    CHAR16                 VbmetaName[32];
-    CHAR16                 VbmetaSysName[32];
-    CHAR16                 VbmetaVndName[32];
-    CONST CHAR8            *Suffix;
 
     Status = gBS->HandleProtocol (Handles[Idx], &gEfiBlockIoProtocolGuid, (VOID **)&Bio);
     if (EFI_ERROR (Status) || (Bio == NULL) || (Bio->Media == NULL)) {
@@ -507,14 +480,6 @@ LocateLun2AndPartitions (
     ZeroMem (VbmetaSysA, sizeof (*VbmetaSysA));
     ZeroMem (VbmetaVndA, sizeof (*VbmetaVndA));
 
-    Suffix = O1SlotSuffix ();
-    BuildSlotName (BootName, sizeof (BootName), L"boot", Suffix);
-    BuildSlotName (InitBootName, sizeof (InitBootName), L"init_boot", Suffix);
-    BuildSlotName (VendorBootName, sizeof (VendorBootName), L"vendor_boot", Suffix);
-    BuildSlotName (VbmetaName, sizeof (VbmetaName), L"vbmeta", Suffix);
-    BuildSlotName (VbmetaSysName, sizeof (VbmetaSysName), L"vbmeta_system", Suffix);
-    BuildSlotName (VbmetaVndName, sizeof (VbmetaVndName), L"vbmeta_vendor", Suffix);
-
     for (EIdx = 0; EIdx < NumEntries && (EIdx * EntrySize + EntrySize) <= (ReadBlocks * 4096U); EIdx++) {
       CONST UINT8  *Ent = GptBuf + 4096U + (UINTN)EIdx * EntrySize;
       UINT64       FirstLba = ReadLe64 (Ent + 32);
@@ -523,18 +488,34 @@ LocateLun2AndPartitions (
       if ((FirstLba == 0) || (LastLba < FirstLba)) {
         continue;
       }
-      if (GptNameEquals (Ent + 56, BootName)) {
-        BootA->FirstLba = FirstLba; BootA->LastLba = LastLba; BootA->Found = TRUE;
-      } else if (GptNameEquals (Ent + 56, InitBootName)) {
-        InitBootA->FirstLba = FirstLba; InitBootA->LastLba = LastLba; InitBootA->Found = TRUE;
-      } else if (GptNameEquals (Ent + 56, VendorBootName)) {
-        VendorBootA->FirstLba = FirstLba; VendorBootA->LastLba = LastLba; VendorBootA->Found = TRUE;
-      } else if (GptNameEquals (Ent + 56, VbmetaName)) {
-        VbmetaA->FirstLba = FirstLba; VbmetaA->LastLba = LastLba; VbmetaA->Found = TRUE;
-      } else if (GptNameEquals (Ent + 56, VbmetaSysName)) {
-        VbmetaSysA->FirstLba = FirstLba; VbmetaSysA->LastLba = LastLba; VbmetaSysA->Found = TRUE;
-      } else if (GptNameEquals (Ent + 56, VbmetaVndName)) {
-        VbmetaVndA->FirstLba = FirstLba; VbmetaVndA->LastLba = LastLba; VbmetaVndA->Found = TRUE;
+      if (TargetSlotChar == 'b') {
+        if (GptNameEquals (Ent + 56, L"boot_b")) {
+          BootA->FirstLba = FirstLba; BootA->LastLba = LastLba; BootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"init_boot_b")) {
+          InitBootA->FirstLba = FirstLba; InitBootA->LastLba = LastLba; InitBootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vendor_boot_b")) {
+          VendorBootA->FirstLba = FirstLba; VendorBootA->LastLba = LastLba; VendorBootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vbmeta_b")) {
+          VbmetaA->FirstLba = FirstLba; VbmetaA->LastLba = LastLba; VbmetaA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vbmeta_system_b")) {
+          VbmetaSysA->FirstLba = FirstLba; VbmetaSysA->LastLba = LastLba; VbmetaSysA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vbmeta_vendor_b")) {
+          VbmetaVndA->FirstLba = FirstLba; VbmetaVndA->LastLba = LastLba; VbmetaVndA->Found = TRUE;
+        }
+      } else {
+        if (GptNameEquals (Ent + 56, L"boot_a")) {
+          BootA->FirstLba = FirstLba; BootA->LastLba = LastLba; BootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"init_boot_a")) {
+          InitBootA->FirstLba = FirstLba; InitBootA->LastLba = LastLba; InitBootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vendor_boot_a")) {
+          VendorBootA->FirstLba = FirstLba; VendorBootA->LastLba = LastLba; VendorBootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vbmeta_a")) {
+          VbmetaA->FirstLba = FirstLba; VbmetaA->LastLba = LastLba; VbmetaA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vbmeta_system_a")) {
+          VbmetaSysA->FirstLba = FirstLba; VbmetaSysA->LastLba = LastLba; VbmetaSysA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"vbmeta_vendor_a")) {
+          VbmetaVndA->FirstLba = FirstLba; VbmetaVndA->LastLba = LastLba; VbmetaVndA->Found = TRUE;
+        }
       }
     }
 
@@ -841,17 +822,17 @@ AllocPreferLow4G (
 
 STATIC
 UINT32
-PatchSlotSuffix (
+PatchSlotSuffixTo (
   IN OUT CHAR8  *Buf,
-  IN     UINTN  Len
+  IN     UINTN  Len,
+  IN     CHAR8  TargetSlotChar
   )
 {
   STATIC CONST CHAR8  Key[] = "slot_suffix";
-  CONST CHAR8         *Suffix = O1SlotSuffix ();
-  CHAR8               Target = Suffix[1];
   UINTN               KeyLen = sizeof (Key) - 1;
   UINTN               Pos;
   UINT32              Hits = 0;
+  CHAR8               OtherSlotChar = (TargetSlotChar == 'b') ? 'a' : 'b';
 
   if ((Buf == NULL) || (Len < KeyLen + 3)) {
     return 0;
@@ -864,8 +845,12 @@ PatchSlotSuffix (
         if (Buf[Scan] == '\n' || Buf[Scan] == '\r') {
           break;
         }
-        if ((Buf[Scan] == '_') && ((Buf[Scan + 1] == 'a') || (Buf[Scan + 1] == 'b'))) {
-          Buf[Scan + 1] = Target;
+        if ((Buf[Scan] == '_') && (Buf[Scan + 1] == OtherSlotChar)) {
+          Buf[Scan + 1] = TargetSlotChar;
+          Hits++;
+          break;
+        }
+        if ((Buf[Scan] == '_') && (Buf[Scan + 1] == TargetSlotChar)) {
           Hits++;
           break;
         }
@@ -873,6 +858,195 @@ PatchSlotSuffix (
     }
   }
   return Hits;
+}
+
+STATIC
+EFI_STATUS
+ReadFileAt (
+  IN  EFI_FILE_PROTOCOL  *File,
+  IN  UINT64             Offset,
+  IN  UINTN              Size,
+  OUT VOID               *Dst
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       ReadSz;
+
+  if ((File == NULL) || (Dst == NULL) || (Size == 0U)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Status = File->SetPosition (File, Offset);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  ReadSz = Size;
+  Status = File->Read (File, &ReadSz, Dst);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  return (ReadSz == Size) ? EFI_SUCCESS : EFI_END_OF_FILE;
+}
+
+STATIC
+BOOLEAN
+OpenEspAndroidBootImg (
+  IN  UINT8              *HdrBuf,
+  OUT UINT8              KernHead[64],
+  OUT UINT32             *OutKernelSize,
+  OUT UINT32             *OutBootRdSize,
+  OUT UINT32             *OutBootHdrVer,
+  OUT CHAR8              BootCmdline[1537],
+  OUT EFI_FILE_PROTOCOL  **OutFile,
+  OUT CONST CHAR16       **OutPath
+  )
+{
+  STATIC CONST CHAR16  *CandidatePaths[] = {
+    L"\\EFI\\Android\\boot.img",
+    L"\\EFI\\Android\\boot_a.img",
+    L"\\EFI\\Android\\boot_b.img",
+    L"\\Android\\boot.img"
+  };
+  EFI_STATUS  Status;
+  EFI_HANDLE  *Handles = NULL;
+  UINTN       Count = 0;
+  UINTN       Hi;
+  UINTN       Pi;
+
+  *OutFile = NULL;
+  *OutPath = NULL;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status) || (Handles == NULL) || (Count == 0U)) {
+    return FALSE;
+  }
+
+  for (Hi = 0; Hi < Count; Hi++) {
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Sfs = NULL;
+    EFI_FILE_PROTOCOL                *Root = NULL;
+
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[Hi], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Sfs)) ||
+        (Sfs == NULL) || EFI_ERROR (Sfs->OpenVolume (Sfs, &Root)) || (Root == NULL))
+    {
+      continue;
+    }
+
+    for (Pi = 0; Pi < ARRAY_SIZE (CandidatePaths); Pi++) {
+      EFI_FILE_PROTOCOL  *File = NULL;
+      UINT32             CandKernSz;
+      UINT32             CandRdSz;
+      UINT32             CandBootVer;
+
+      if (EFI_ERROR (Root->Open (Root, &File, (CHAR16 *)CandidatePaths[Pi], EFI_FILE_MODE_READ, 0)) || (File == NULL)) {
+        continue;
+      }
+      if (EFI_ERROR (ReadFileAt (File, 0ULL, 4096U, HdrBuf)) || (CompareMem (HdrBuf, "ANDROID!", 8) != 0)) {
+        File->Close (File);
+        continue;
+      }
+      CandKernSz  = ReadLe32 (HdrBuf + 8);
+      CandRdSz    = ReadLe32 (HdrBuf + 12);
+      CandBootVer = ReadLe32 (HdrBuf + 40);
+      if ((CandBootVer < 3U) || (CandKernSz < (8U * 1024U * 1024U)) || (CandKernSz > (90U * 1024U * 1024U))) {
+        File->Close (File);
+        continue;
+      }
+      if (EFI_ERROR (ReadFileAt (File, BOOT_IMG_PAGE_SIZE, 64U, KernHead)) || (CompareMem (KernHead + 56, "ARMd", 4) != 0)) {
+        File->Close (File);
+        continue;
+      }
+
+      ZeroMem (BootCmdline, 1537);
+      CopyMem (BootCmdline, HdrBuf + 44, 1536);
+      BootCmdline[1536] = '\0';
+      *OutKernelSize = CandKernSz;
+      *OutBootRdSize = CandRdSz;
+      *OutBootHdrVer = CandBootVer;
+      *OutFile       = File;
+      *OutPath       = CandidatePaths[Pi];
+      Root->Close (Root);
+      FreePool (Handles);
+      return TRUE;
+    }
+
+    Root->Close (Root);
+  }
+
+  FreePool (Handles);
+  return FALSE;
+}
+
+STATIC
+CHAR8
+FindOppositeSlotInText (
+  IN CONST CHAR8  *Text,
+  IN UINTN        Len
+  )
+{
+  STATIC CONST CHAR8  Key[] = "slot_suffix";
+  UINTN               KeyLen = sizeof (Key) - 1;
+  UINTN               Pos;
+
+  if ((Text == NULL) || (Len < KeyLen + 2U)) {
+    return '\0';
+  }
+  for (Pos = 0; Pos + KeyLen + 2U <= Len; Pos++) {
+    if (CompareMem (Text + Pos, Key, KeyLen) == 0) {
+      UINTN  Scan;
+      for (Scan = Pos + KeyLen; Scan + 1U < Len && Scan < Pos + KeyLen + 16U; Scan++) {
+        if ((Text[Scan] == '\n') || (Text[Scan] == '\r') || (Text[Scan] == '\0')) {
+          break;
+        }
+        if ((Text[Scan] == '_') && (Text[Scan + 1U] == 'a')) {
+          return 'b';
+        }
+        if ((Text[Scan] == '_') && (Text[Scan + 1U] == 'b')) {
+          return 'a';
+        }
+      }
+    }
+  }
+  return '\0';
+}
+
+STATIC
+CHAR8
+DetectAndroidTargetSlot (
+  IN CONST VOID   *LiveFdt,
+  IN CONST CHAR8  *LiveBcText OPTIONAL,
+  IN UINTN        LiveBcLen
+  )
+{
+  INT32        ChosenOff;
+  INT32        BaLen = 0;
+  CONST CHAR8  *Ba;
+  CHAR8        Slot;
+
+  /* 1. Prefer live ABL bootconfig (XRING O1 stores androidboot.slot_suffix = "_a"/"_b" here) */
+  if ((LiveBcText != NULL) && (LiveBcLen > 0U)) {
+    Slot = FindOppositeSlotInText (LiveBcText, LiveBcLen);
+    if (Slot != '\0') {
+      return Slot;
+    }
+  }
+
+  /* 2. Fallback to FDT /chosen/bootargs */
+  ChosenOff = FdtPathOffset (LiveFdt, "/chosen");
+  if (ChosenOff >= 0) {
+    Ba = FdtGetProp (LiveFdt, ChosenOff, "bootargs", &BaLen);
+    if ((Ba != NULL) && (BaLen > 0)) {
+      Slot = FindOppositeSlotInText (Ba, (UINTN)BaLen);
+      if (Slot != '\0') {
+        return Slot;
+      }
+    }
+  }
+  {
+    CONST CHAR8 *DefSuffix = (CONST CHAR8 *)FixedPcdGetPtr (PcdO1AndroidSlotSuffix);
+    if ((DefSuffix != NULL) && (DefSuffix[0] == '_') && ((DefSuffix[1] == 'a') || (DefSuffix[1] == 'b'))) {
+      return DefSuffix[1];
+    }
+  }
+  return 'a';
 }
 
 STATIC
@@ -1082,6 +1256,8 @@ O1AndroidBootMain (
 {
   EFI_STATUS             Status;
   EFI_BLOCK_IO_PROTOCOL  *Bio = NULL;
+  EFI_FILE_PROTOCOL      *EspBootFile = NULL;
+  CONST CHAR16           *EspBootPath = NULL;
   O1_GPT_PART            BootA;
   O1_GPT_PART            InitBootA;
   O1_GPT_PART            VendorBootA;
@@ -1090,17 +1266,17 @@ O1AndroidBootMain (
   O1_GPT_PART            VbmetaVndA;
   VOID                   *LiveFdt = NULL;
   UINT8                  *HdrBuf = NULL;
-  UINT32                 BootHdrVer;
-  UINT32                 KernelSize;
-  UINT32                 BootRdSize;
+  UINT32                 BootHdrVer = 0;
+  UINT32                 KernelSize = 0;
+  UINT32                 BootRdSize = 0;
   UINT8                  KernHead[64];
   UINT64                 TextOffset;
   UINT64                 ImageSize;
   UINTN                  KernelAllocPages = 0;
   EFI_PHYSICAL_ADDRESS   KernelAllocBase  = 0;
   EFI_PHYSICAL_ADDRESS   KernelEntry      = 0;
-  UINT32                 VndrVer;
-  UINT32                 VndrPage;
+  UINT32                 VndrVer  = 0;
+  UINT32                 VndrPage = 0;
   UINT32                 VndrHdrSz;
   UINT32                 VndrRdSz;
   UINT32                 VndrDtbSz;
@@ -1139,7 +1315,6 @@ O1AndroidBootMain (
   UINTN                  Retry;
   UINT64                 BootMode;
   BOOLEAN                DebugWdtMode;
-  CONST CHAR8            *SlotSuffix = O1SlotSuffix ();
 
   BootMode = *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR;
   *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = 0ULL;
@@ -1154,11 +1329,11 @@ O1AndroidBootMain (
   }
   FeedWatchdog ();
   if (DebugWdtMode) {
-    Print (L"=== Project Silicium -> Android (Slot %a) DEBUG (WDT->PSTORE) ===\n\n", SlotSuffix);
+    Print (L"=== Project Silicium -> Android (Auto Slot) DEBUG (WDT->PSTORE) ===\n\n");
     ZeroMem ((VOID *)(UINTN)O1_PSTORE_BASE, O1_PSTORE_LINUX_SIZE);
     WriteBackDataCacheRange ((VOID *)(UINTN)O1_PSTORE_BASE, O1_PSTORE_LINUX_SIZE);
   } else {
-    Print (L"=== Project Silicium -> Android (Slot %a) Direct Boot ===\n\n", SlotSuffix);
+    Print (L"=== Project Silicium -> Android (Auto Slot) Direct Boot ===\n\n");
   }
 
   /* [1/5] Locate FDT & LUN 2 partitions */
@@ -1169,14 +1344,13 @@ O1AndroidBootMain (
     return EFI_NOT_FOUND;
   }
 
-  Status = LocateLun2AndPartitions (&Bio, &BootA, &InitBootA, &VendorBootA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
-  if (EFI_ERROR (Status)) {
-    Print (L"[ERR] Failed to locate LUN 2 GPT partitions boot%a/vendor_boot%a (%r)\n", SlotSuffix, SlotSuffix, Status);
-    PauseBeforeReturn ();
-    return Status;
-  }
-  Print (L"[1/5] LUN 2 GPT OK: boot%a=%lu init_boot%a=%lu(%u) vendor_boot%a=%lu\n",
-         SlotSuffix, BootA.FirstLba, SlotSuffix, InitBootA.FirstLba, InitBootA.Found ? 1 : 0, SlotSuffix, VendorBootA.FirstLba);
+  /* Extract live ABL bootconfig BEFORE slot detection so androidboot.slot_suffix = "_a"/"_b" is visible */
+  GotLiveBc = ExtractLiveBootconfig (LiveFdt, &BcText, &BcTextLen, &BcTextCap);
+
+  CHAR8    TargetSlotChar = DetectAndroidTargetSlot (LiveFdt, BcText, BcTextLen);
+  CHAR8    SlotSuffixStr[3];
+  UINTN    Attempt;
+  BOOLEAN  FoundAndroid = FALSE;
 
   HdrBuf = AllocatePool (4096U);
   if (HdrBuf == NULL) {
@@ -1184,32 +1358,109 @@ O1AndroidBootMain (
     goto Fail;
   }
 
-  /* [2/5] Parse and load boot image (Android Boot Image v3/v4 -> raw ARM64 Linux Image) */
-  Status = ReadPartAligned (Bio, &BootA, 0, 4096U, HdrBuf);
-  if (EFI_ERROR (Status) || (CompareMem (HdrBuf, "ANDROID!", 8) != 0)) {
-    Print (L"[ERR] boot%a missing ANDROID! magic (%r)\n", SlotSuffix, Status);
-    Status = EFI_LOAD_ERROR;
-    goto Fail;
-  }
-  KernelSize = ReadLe32 (HdrBuf + 8);
-  BootRdSize = ReadLe32 (HdrBuf + 12);
-  BootHdrVer = ReadLe32 (HdrBuf + 40);
-  ZeroMem (BootCmdline, sizeof (BootCmdline));
-  CopyMem (BootCmdline, HdrBuf + 44, 1536);
-  BootCmdline[1536] = '\0';
-  (VOID)PatchSlotSuffix (BootCmdline, AsciiStrLen (BootCmdline));
-  if ((BootHdrVer < 3U) || (KernelSize < 65536U) || (KernelSize > (90U * 1024U * 1024U))) {
-    Print (L"[ERR] Unsupported boot%a header v%u ksz=%u\n", SlotSuffix, BootHdrVer, KernelSize);
-    Status = EFI_UNSUPPORTED;
-    goto Fail;
+  /* Priority 1: Load Android boot.img from ESP (\EFI\Android\boot.img, etc.) first */
+  if (OpenEspAndroidBootImg (HdrBuf, KernHead, &KernelSize, &BootRdSize, &BootHdrVer, BootCmdline, &EspBootFile, &EspBootPath)) {
+    for (Attempt = 0; Attempt < 2U; Attempt++) {
+      CHAR8   CandSlot = (Attempt == 0U) ? TargetSlotChar : ((TargetSlotChar == 'b') ? 'a' : 'b');
+      UINT32  CandVndrVer;
+      UINT32  CandVndrPage;
+
+      Status = LocateLun2AndPartitions (CandSlot, &Bio, &BootA, &InitBootA, &VendorBootA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+      Status = ReadPartAligned (Bio, &VendorBootA, 0, 4096U, HdrBuf);
+      if (EFI_ERROR (Status) || (CompareMem (HdrBuf, "VNDRBOOT", 8) != 0)) {
+        continue;
+      }
+      CandVndrVer  = ReadLe32 (HdrBuf + 8);
+      CandVndrPage = ReadLe32 (HdrBuf + 12);
+      if ((CandVndrVer < 3U) || (CandVndrPage < 2048U) || (CandVndrPage > 16384U)) {
+        continue;
+      }
+      VndrVer        = CandVndrVer;
+      VndrPage       = CandVndrPage;
+      TargetSlotChar = CandSlot;
+      FoundAndroid   = TRUE;
+      break;
+    }
+    if (!FoundAndroid && (EspBootFile != NULL)) {
+      EspBootFile->Close (EspBootFile);
+      EspBootFile = NULL;
+      EspBootPath = NULL;
+    }
   }
 
-  Status = ReadPartAligned (Bio, &BootA, BOOT_IMG_PAGE_SIZE, sizeof (KernHead), KernHead);
-  if (EFI_ERROR (Status) || (CompareMem (KernHead + 56, "ARMd", 4) != 0)) {
-    Print (L"[ERR] boot%a kernel is not uncompressed ARM64 Image (magic=%02x%02x%02x%02x)\n",
-           SlotSuffix, KernHead[56], KernHead[57], KernHead[58], KernHead[59]);
-    Status = EFI_UNSUPPORTED;
-    goto Fail;
+  /* Priority 2: Fallback to opposite-slot (then other-slot) LUN 2 boot_<slot> + vendor_boot_<slot> */
+  if (!FoundAndroid) {
+    for (Attempt = 0; Attempt < 2U; Attempt++) {
+      CHAR8   CandSlot = (Attempt == 0U) ? TargetSlotChar : ((TargetSlotChar == 'b') ? 'a' : 'b');
+      UINT32  CandBootVer;
+      UINT32  CandKernSz;
+      UINT32  CandRdSz;
+      UINT32  CandVndrVer;
+      UINT32  CandVndrPage;
+
+      Status = LocateLun2AndPartitions (CandSlot, &Bio, &BootA, &InitBootA, &VendorBootA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+      Status = ReadPartAligned (Bio, &BootA, 0, 4096U, HdrBuf);
+      if (EFI_ERROR (Status) || (CompareMem (HdrBuf, "ANDROID!", 8) != 0)) {
+        continue;
+      }
+      CandKernSz  = ReadLe32 (HdrBuf + 8);
+      CandRdSz    = ReadLe32 (HdrBuf + 12);
+      CandBootVer = ReadLe32 (HdrBuf + 40);
+      /* Linux ARM64 Image is 8..90 MiB with BootHdr v3+; Project Silicium UEFI FD is ~2-4 MiB */
+      if ((CandBootVer < 3U) || (CandKernSz < (8U * 1024U * 1024U)) || (CandKernSz > (90U * 1024U * 1024U))) {
+        continue;
+      }
+      Status = ReadPartAligned (Bio, &BootA, BOOT_IMG_PAGE_SIZE, sizeof (KernHead), KernHead);
+      if (EFI_ERROR (Status) || (CompareMem (KernHead + 56, "ARMd", 4) != 0)) {
+        continue;
+      }
+      ZeroMem (BootCmdline, sizeof (BootCmdline));
+      CopyMem (BootCmdline, HdrBuf + 44, 1536);
+      BootCmdline[1536] = '\0';
+
+      /* Jointly verify vendor_boot_<slot> so we never select a half-populated or UEFI slot */
+      Status = ReadPartAligned (Bio, &VendorBootA, 0, 4096U, HdrBuf);
+      if (EFI_ERROR (Status) || (CompareMem (HdrBuf, "VNDRBOOT", 8) != 0)) {
+        continue;
+      }
+      CandVndrVer  = ReadLe32 (HdrBuf + 8);
+      CandVndrPage = ReadLe32 (HdrBuf + 12);
+      if ((CandVndrVer < 3U) || (CandVndrPage < 2048U) || (CandVndrPage > 16384U)) {
+        continue;
+      }
+
+      KernelSize     = CandKernSz;
+      BootRdSize     = CandRdSz;
+      BootHdrVer     = CandBootVer;
+      VndrVer        = CandVndrVer;
+      VndrPage       = CandVndrPage;
+      TargetSlotChar = CandSlot;
+      FoundAndroid   = TRUE;
+      break;
+    }
+    if (!FoundAndroid) {
+      Print (L"[ERR] No ESP \\EFI\\Android\\boot.img and no valid Android kernel in boot_a/boot_b.\n");
+      Status = EFI_LOAD_ERROR;
+      goto Fail;
+    }
+  }
+  SlotSuffixStr[0] = '_';
+  SlotSuffixStr[1] = TargetSlotChar;
+  SlotSuffixStr[2] = '\0';
+  (VOID)PatchSlotSuffixTo (BootCmdline, AsciiStrLen (BootCmdline), TargetSlotChar);
+  if (EspBootFile != NULL) {
+    Print (L"[1/5] ESP Android boot OK (slot _%c, bhdr=v%u, live_bc=%u): %s\n",
+           (CHAR16)TargetSlotChar, BootHdrVer, GotLiveBc ? 1U : 0U, EspBootPath);
+  } else {
+    Print (L"[1/5] LUN 2 GPT fallback OK (slot _%c, bhdr=v%u, live_bc=%u): boot=%lu init_boot=%lu(%u) vendor_boot=%lu\n",
+           (CHAR16)TargetSlotChar, BootHdrVer, GotLiveBc ? 1U : 0U,
+           BootA.FirstLba, InitBootA.FirstLba, InitBootA.Found ? 1 : 0, VendorBootA.FirstLba);
   }
   TextOffset = ReadLe64 (KernHead + 8);
   ImageSize  = ReadLe64 (KernHead + 16);
@@ -1238,26 +1489,38 @@ O1AndroidBootMain (
   }
   ZeroMem ((VOID *)(UINTN)KernelEntry, (UINTN)ImageSize);
 
-  Print (L"[2/5] Loading boot%a kernel (%u KiB) -> 0x%lx...\n", SlotSuffix, KernelSize / 1024U, KernelEntry);
-  Status = ReadPartAligned (
-             Bio,
-             &BootA,
-             BOOT_IMG_PAGE_SIZE,
-             ALIGN_UP_U32 (KernelSize, 4096U),
-             (VOID *)(UINTN)KernelEntry
-             );
+  if (EspBootFile != NULL) {
+    Print (L"[2/5] Loading ESP %s kernel (%u KiB) -> 0x%lx...\n",
+           EspBootPath, KernelSize / 1024U, KernelEntry);
+    Status = ReadFileAt (
+               EspBootFile,
+               BOOT_IMG_PAGE_SIZE,
+               KernelSize,
+               (VOID *)(UINTN)KernelEntry
+               );
+  } else {
+    Print (L"[2/5] Loading boot_%c kernel (%u KiB) -> 0x%lx...\n",
+           (CHAR16)TargetSlotChar, KernelSize / 1024U, KernelEntry);
+    Status = ReadPartAligned (
+               Bio,
+               &BootA,
+               BOOT_IMG_PAGE_SIZE,
+               ALIGN_UP_U32 (KernelSize, 4096U),
+               (VOID *)(UINTN)KernelEntry
+               );
+  }
   if (EFI_ERROR (Status)) {
-    Print (L"[ERR] Read boot%a kernel failed (%r)\n", SlotSuffix, Status);
+    Print (L"[ERR] Read boot_%c kernel failed (%r)\n", (CHAR16)TargetSlotChar, Status);
     goto Fail;
   }
   if (ImageSize > (UINT64)KernelSize) {
     ZeroMem ((UINT8 *)(UINTN)KernelEntry + KernelSize, (UINTN)(ImageSize - (UINT64)KernelSize));
   }
 
-  /* [3/5] Parse vendor_boot & init_boot */
+  /* [3/5] Parse vendor_boot_<slot> & init_boot_<slot> */
   Status = ReadPartAligned (Bio, &VendorBootA, 0, 4096U, HdrBuf);
   if (EFI_ERROR (Status) || (CompareMem (HdrBuf, "VNDRBOOT", 8) != 0)) {
-    Print (L"[ERR] vendor_boot%a missing VNDRBOOT magic (%r)\n", SlotSuffix, Status);
+    Print (L"[ERR] vendor_boot_%c missing VNDRBOOT magic (%r)\n", (CHAR16)TargetSlotChar, Status);
     Status = EFI_LOAD_ERROR;
     goto Fail;
   }
@@ -1267,7 +1530,7 @@ O1AndroidBootMain (
   VndrHdrSz = ReadLe32 (HdrBuf + 2096);
   VndrDtbSz = ReadLe32 (HdrBuf + 2100);
   if ((VndrVer < 3U) || (VndrPage < 2048U) || (VndrPage > 16384U)) {
-    Print (L"[ERR] Unsupported vendor_boot%a v%u page=%u\n", SlotSuffix, VndrVer, VndrPage);
+    Print (L"[ERR] Unsupported vendor_boot_%c v%u page=%u\n", (CHAR16)TargetSlotChar, VndrVer, VndrPage);
     Status = EFI_UNSUPPORTED;
     goto Fail;
   }
@@ -1283,7 +1546,7 @@ O1AndroidBootMain (
   ZeroMem (VndrCmdline, sizeof (VndrCmdline));
   CopyMem (VndrCmdline, HdrBuf + 28, 2048);
   VndrCmdline[2048] = '\0';
-  (VOID)PatchSlotSuffix (VndrCmdline, AsciiStrLen (VndrCmdline));
+  (VOID)PatchSlotSuffixTo (VndrCmdline, AsciiStrLen (VndrCmdline), TargetSlotChar);
 
   if ((VndrVrtNum > 0U) && (VndrVrtSz > 0U) && (VndrVrtEntSz >= 12U) && (VndrVrtSz <= (256U * 1024U))) {
     VrtBuf = AllocatePool (VndrVrtSz);
@@ -1307,8 +1570,7 @@ O1AndroidBootMain (
     }
   }
 
-  /* Extract live ABL bootconfig from inherited initrd (0x0A200000..) or fallback to vendor_boot */
-  GotLiveBc = ExtractLiveBootconfig (LiveFdt, &BcText, &BcTextLen, &BcTextCap);
+  /* Reuse live ABL bootconfig extracted before slot detection, or fallback to vendor_boot_<slot> */
   if (!GotLiveBc) {
     BcTextCap = (UINTN)VndrBcSz + 1024U;
     BcText    = AllocateZeroPool (BcTextCap);
@@ -1319,7 +1581,7 @@ O1AndroidBootMain (
     if ((VndrBcSz > 0U) && (VndrBcSz <= 65536U)) {
       Status = ReadPartAligned (Bio, &VendorBootA, VndrBcOff, VndrBcSz, BcText);
       if (EFI_ERROR (Status)) {
-        Print (L"[ERR] Read vendor_boot%a bootconfig failed (%r)\n", SlotSuffix, Status);
+        Print (L"[ERR] Read vendor_boot_%c bootconfig failed (%r)\n", (CHAR16)TargetSlotChar, Status);
         goto Fail;
       }
       BcTextLen = VndrBcSz;
@@ -1329,7 +1591,7 @@ O1AndroidBootMain (
     }
   }
 
-  SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.slot_suffix", SlotSuffix);
+  SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.slot_suffix", SlotSuffixStr);
   if (!GotLiveBc) {
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.force_normal_boot", "1");
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.dynamic_partitions", "true");
@@ -1338,7 +1600,7 @@ O1AndroidBootMain (
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.device_state", "unlocked");
   }
 
-  /* Patch vbmeta.digest / vbmeta.size / veritymode from the target slot (prevent the other slot's vbmeta leak!) */
+  /* Patch vbmeta.digest / vbmeta.size / veritymode from Slot _a (prevent Slot _b vbmeta leak!) */
   if (VbmetaA.Found) {
     O1_SHA256_CTX  VbSha;
     UINT64         VbTotalSz = 0;
@@ -1373,8 +1635,8 @@ O1AndroidBootMain (
       SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.digest", DigestStr);
       SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.veritymode", VerityMode);
 
-      Print (L"      vbmeta%a: size=%lu flags=0x%x verity=%a digest=%c%c%c%c%c%c%c%c\n",
-             SlotSuffix, VbTotalSz, VbFlags, VerityMode,
+      Print (L"      vbmeta_%c: size=%lu flags=0x%x verity=%a digest=%c%c%c%c%c%c%c%c\n",
+             (CHAR16)TargetSlotChar, VbTotalSz, VbFlags, VerityMode,
              DigestStr[0], DigestStr[1], DigestStr[2], DigestStr[3],
              DigestStr[4], DigestStr[5], DigestStr[6], DigestStr[7]);
     }
@@ -1390,7 +1652,7 @@ O1AndroidBootMain (
     }
   }
 
-  /* Assemble combined initrd: vendor_ramdisk (non-recovery) + init_boot + boot_rd + bootconfig.
+  /* Assemble combined initrd: vendor_ramdisk (non-recovery) + init_boot_a + boot_a_rd + bootconfig.
    * Place at exact stock ABL address 0x0A200000 (ExtractLiveBootconfig already copied BcText to heap). */
   TotalRdCap = (UINTN)VndrRdSz + (UINTN)InitRdSize + (UINTN)BootRdSize + (UINTN)BcAlignedSz + 4096U;
   if ((UINT64)TotalRdCap <= (O1_ABL_INITRD_LIMIT - O1_ABL_INITRD_BASE)) {
@@ -1406,8 +1668,8 @@ O1AndroidBootMain (
     ZeroMem ((VOID *)(UINTN)InitrdBase, InitrdPages * EFI_PAGE_SIZE);
   }
 
-  Print (L"[3/5] Loading vendor_boot%a (%u KiB, vrt=%u) + init_boot%a (%u KiB)...\n",
-         SlotSuffix, VndrRdSz / 1024U, VndrVrtNum, SlotSuffix, InitRdSize / 1024U);
+  Print (L"[3/5] Loading vendor_boot_%c (%u KiB, vrt=%u) + init_boot_%c (%u KiB)...\n",
+         (CHAR16)TargetSlotChar, VndrRdSz / 1024U, VndrVrtNum, (CHAR16)TargetSlotChar, InitRdSize / 1024U);
 
   if (VrtBuf != NULL) {
     UINT32  Idx;
@@ -1439,7 +1701,7 @@ O1AndroidBootMain (
   } else if (VndrRdSz > 0U) {
     Status = ReadPartAligned (Bio, &VendorBootA, VndrRdOff, VndrRdSz, (UINT8 *)(UINTN)InitrdBase + RdPos);
     if (EFI_ERROR (Status)) {
-      Print (L"[ERR] Read vendor_boot%a ramdisk failed (%r)\n", SlotSuffix, Status);
+      Print (L"[ERR] Read vendor_boot_%c ramdisk failed (%r)\n", (CHAR16)TargetSlotChar, Status);
       goto Fail;
     }
     RdPos += VndrRdSz;
@@ -1448,7 +1710,7 @@ O1AndroidBootMain (
   if (InitRdSize > 0U) {
     Status = ReadPartAligned (Bio, &InitBootA, InitRdOff, InitRdSize, (UINT8 *)(UINTN)InitrdBase + RdPos);
     if (EFI_ERROR (Status)) {
-      Print (L"[ERR] Read init_boot%a ramdisk failed (%r)\n", SlotSuffix, Status);
+      Print (L"[ERR] Read init_boot_%c ramdisk failed (%r)\n", (CHAR16)TargetSlotChar, Status);
       goto Fail;
     }
     RdPos += InitRdSize;
@@ -1456,12 +1718,20 @@ O1AndroidBootMain (
 
   if (BootRdSize > 0U) {
     UINT64  BootRdOff = BOOT_IMG_PAGE_SIZE + ALIGN_UP_U64 (KernelSize, BOOT_IMG_PAGE_SIZE);
-    Status = ReadPartAligned (Bio, &BootA, BootRdOff, BootRdSize, (UINT8 *)(UINTN)InitrdBase + RdPos);
+    if (EspBootFile != NULL) {
+      Status = ReadFileAt (EspBootFile, BootRdOff, BootRdSize, (UINT8 *)(UINTN)InitrdBase + RdPos);
+    } else {
+      Status = ReadPartAligned (Bio, &BootA, BootRdOff, BootRdSize, (UINT8 *)(UINTN)InitrdBase + RdPos);
+    }
     if (EFI_ERROR (Status)) {
-      Print (L"[ERR] Read boot%a ramdisk failed (%r)\n", SlotSuffix, Status);
+      Print (L"[ERR] Read boot_%c ramdisk failed (%r)\n", (CHAR16)TargetSlotChar, Status);
       goto Fail;
     }
     RdPos += BootRdSize;
+  }
+  if (EspBootFile != NULL) {
+    EspBootFile->Close (EspBootFile);
+    EspBootFile = NULL;
   }
 
   /* Append patched bootconfig + 20-byte trailer */
@@ -1472,7 +1742,7 @@ O1AndroidBootMain (
   CopyMem ((UINT8 *)(UINTN)InitrdBase + RdPos + 8, "#BOOTCONFIG\n", BOOTCONFIG_MAGIC_LEN);
   RdPos += BOOTCONFIG_TRAILER_LEN;
 
-  /* [4/5] Copy & patch FDT (/chosen initrd-start/end + bootargs slot_suffix=<target>)
+  /* [4/5] Copy & patch FDT (/chosen initrd-start/end + bootargs slot_suffix=_a)
    * Place at exact stock ABL address 0x08200000 (2 MiB aligned, never overlaps O1FdtDxe heap copy). */
   NewFdtCap = (UINTN)FdtTotalSize (LiveFdt) + (64U * 1024U);
   if (((UINT64)NewFdtCap <= (O1_ABL_FDT_LIMIT - O1_ABL_FDT_BASE)) &&
@@ -1521,8 +1791,8 @@ O1AndroidBootMain (
         UINTN  ActualBaLen;
         CopyMem (NewBa, Ba, (UINTN)BaLen);
         ActualBaLen = AsciiStrLen (NewBa);
-        (VOID)PatchSlotSuffix (NewBa, ActualBaLen);
-        /* Merge any tokens present in vendor_boot / boot cmdline (e.g. androidboot.selinux=permissive) */
+        (VOID)PatchSlotSuffixTo (NewBa, ActualBaLen, TargetSlotChar);
+        /* Merge any tokens present in vendor_boot_a / boot_a cmdline (e.g. androidboot.selinux=permissive) */
         AppendMissingCmdlineTokens (NewBa, NewBaCap, VndrCmdline);
         AppendMissingCmdlineTokens (NewBa, NewBaCap, BootCmdline);
         AppendMissingCmdlineTokens (NewBa, NewBaCap, "bootconfig");
@@ -1623,6 +1893,7 @@ O1AndroidBootMain (
 
 Fail:
   *(volatile UINT64 *)(UINTN)O1_SKIP_WIN_EBS_ADDR = 0ULL;
+  if (EspBootFile != NULL) { EspBootFile->Close (EspBootFile); }
   if (HdrBuf != NULL) { FreePool (HdrBuf); }
   if (VrtBuf != NULL) { FreePool (VrtBuf); }
   if (BcText != NULL) { FreePool (BcText); }

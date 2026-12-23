@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
- * O1MultiBootMenuLib.c — XRING O1 Multi-Boot Graphical Selector (Clean Production Build)
+ * O1MultiBootMenuLib.c — Xiaomi Pad 7 Ultra (jinghu) Multi-Boot Graphical Selector (Clean Production Build)
  *
  * Displays a centered, high-DPI scaled multi-OS menu on every boot:
  *   [1] WINDOWS 11 ARM64 (ESP)     - default, auto-boots after 5s countdown
- *   [2] ANDROID HYPEROS (SLOT _X)  - direct read-only boot via O1AndroidBoot.efi (PcdO1AndroidSlotSuffix)
+ *   [2] ANDROID HYPEROS (AUTO SLOT)  - direct read-only boot via O1AndroidBoot.efi
  *   [3] POWER OFF                  - clean shutdown
  *
  * Debug/PStore items (ANDROID DEBUG WDT-PSTORE / VIEW PSTORE LOG) removed for production use.
@@ -34,8 +34,9 @@
 #include <Protocol/SimpleTextIn.h>
 
 extern EFI_GUID gO1AndroidBootFileGuid;
+extern EFI_GUID gO1LinuxBootFileGuid;
 
-#define MENU_ITEM_COUNT        3U
+#define MENU_ITEM_COUNT        4U
 #define MENU_AUTO_SECONDS      5U
 #define MENU_POLL_US           50000U   /* 50 ms */
 #define MENU_TICKS_PER_SEC     20U
@@ -271,18 +272,6 @@ DrawTextScaled (
 }
 
 STATIC
-UINTN
-MenuSlotLetterUpper (
-  IN CONST CHAR8  *Suffix
-  )
-{
-  if ((Suffix != NULL) && (Suffix[0] != '\0') && (Suffix[1] >= 'a') && (Suffix[1] <= 'z')) {
-    return (UINTN)(Suffix[1] - 'a' + 'A');
-  }
-  return ((Suffix != NULL) && (Suffix[0] != '\0')) ? (UINTN)Suffix[1] : (UINTN)'A';
-}
-
-STATIC
 VOID
 DrawMenuScreen (
   IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop,
@@ -292,10 +281,12 @@ DrawMenuScreen (
   IN CONST CHAR8                   *StatusLine OPTIONAL
   )
 {
-  CONST CHAR8                    *Items[MENU_ITEM_COUNT];
-  CONST CHAR8                    *SlotSuffix;
-  CONST CHAR8                    *Title;
-  CHAR8                          AndroidItem[48];
+  STATIC CONST CHAR8  *Items[MENU_ITEM_COUNT] = {
+    "1. WINDOWS 11 ARM64 (ESP)",
+    "2. ANDROID HYPEROS (AUTO SLOT)",
+    "3. LINUX",
+    "4. POWER OFF"
+  };
   UINTN                          W;
   UINTN                          H;
   UINTN                          MinDim;
@@ -323,17 +314,10 @@ DrawMenuScreen (
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  ColNormFg;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  ColAccent;
 
-  /* Auto-detect landscape (3200x2136) or portrait (2136x3200 / 1440x3200) */
+  /* Auto-detect landscape (3200x2136) or portrait (2136x3200) on jinghu */
   W      = Gop->Mode->Info->HorizontalResolution;
   H      = Gop->Mode->Info->VerticalResolution;
   MinDim = (W < H) ? W : H;
-
-  SlotSuffix = (CONST CHAR8 *)FixedPcdGetPtr (PcdO1AndroidSlotSuffix);
-  Title      = (CONST CHAR8 *)FixedPcdGetPtr (PcdO1MenuTitle);
-  Items[0]   = "1. WINDOWS 11 ARM64 (ESP)";
-  AsciiSPrint (AndroidItem, sizeof (AndroidItem), "2. ANDROID HYPEROS (SLOT _%c)", MenuSlotLetterUpper (SlotSuffix));
-  Items[1]   = AndroidItem;
-  Items[2]   = "3. POWER OFF";
 
   /* Fit whole menu within card width: longest item ~30 chars => 30*8*Scale + 140 <= CardW (88% W) */
   Scale = 2U;
@@ -355,11 +339,11 @@ DrawMenuScreen (
   HeaderOff = CardH / 10U;
   ItemsTop  = CardH / 4U;
   FootOff   = CardH - CardH / 8U;
-  ItemH     = (CardH * 18U) / 100U;
+  ItemH     = (CardH * 13U) / 100U;
   if (ItemH < 8U * Scale + 24U) {
     ItemH = 8U * Scale + 24U;
   }
-  ItemGap   = (CardH * 4U) / 100U;
+  ItemGap   = (CardH * 3U) / 100U;
 
   ColBg     = MakeRgb (12, 16, 24);
   ColCard   = MakeRgb (22, 30, 44);
@@ -379,7 +363,7 @@ DrawMenuScreen (
 
   /* Header */
   DrawTextScaled (Gop, CardX + 48U, CardY + HeaderOff / 2U, Scale, ColTitle, ColCard,
-                  Title);
+                  (CONST CHAR8 *)FixedPcdGetPtr (PcdO1MenuTitle));
   DrawTextScaled (Gop, CardX + 48U, CardY + HeaderOff / 2U + 8U * Scale + 20U, SubScale,
                   ColSub, ColCard, "VOL+/VOL- SELECT   POWER CONFIRM");
   FillRect (Gop, CardX + 40U, CardY + HeaderOff, CardW - 80U, 4U, ColBg);
@@ -492,17 +476,12 @@ RunO1MultiBootMenu (
   UINTN                         LastShownSec = MENU_AUTO_SECONDS;
   BOOLEAN                       NeedRedraw   = TRUE;
   BOOLEAN                       ClearedBg    = FALSE;
-  CHAR8                         LoadingLine[48];
 
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status) || (Gop == NULL)) {
     return;
   }
 
-  /* Ensure USB storage & ConIn devices are bound when UEFI USB boot is enabled */
-  if (FixedPcdGetBool (PcdO1EnableUefiUsbBoot)) {
-    EfiBootManagerConnectAll ();
-  }
   /* Ensure ConIn devices (PMIC keys + USB keyboard) are bound even when PcdConInConnectOnDemand=TRUE */
   (VOID)EfiBootManagerConnectConsoleVariable (ConIn);
   FeedWatchdog ();
@@ -548,7 +527,7 @@ RunO1MultiBootMenu (
         NeedRedraw = TRUE;
         continue;
       }
-      if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'3')) {
+      if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'4')) {
         Selected   = (UINTN)(Key.UnicodeChar - L'1');
         AutoActive = FALSE;
         Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
@@ -561,13 +540,7 @@ RunO1MultiBootMenu (
           (VOID)DisplayBootGraphic (BG_SYSTEM_LOGO);
           return;
         } else if (Selected == 1) {
-          AsciiSPrint (
-            LoadingLine,
-            sizeof (LoadingLine),
-            "LOADING ANDROID SLOT _%c...",
-            MenuSlotLetterUpper ((CONST CHAR8 *)FixedPcdGetPtr (PcdO1AndroidSlotSuffix))
-            );
-          DrawMenuScreen (Gop, Selected, FALSE, 0, LoadingLine);
+          DrawMenuScreen (Gop, Selected, FALSE, 0, "LOADING ANDROID HYPEROS...");
           gBS->Stall (150000);
           *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = 0ULL;
           (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);
@@ -577,6 +550,15 @@ RunO1MultiBootMenu (
           NeedRedraw = TRUE;
           continue;
         } else if (Selected == 2) {
+          DrawMenuScreen (Gop, Selected, FALSE, 0, "LOADING LINUX...");
+          gBS->Stall (150000);
+          (VOID)LaunchFvApplication (&gO1LinuxBootFileGuid);
+          /* Only reached if Linux boot returned an error */
+          AutoActive = FALSE;
+          ClearedBg  = FALSE;
+          NeedRedraw = TRUE;
+          continue;
+        } else if (Selected == 3) {
           DrawMenuScreen (Gop, Selected, FALSE, 0, "SHUTTING DOWN...");
           gBS->Stall (300000);
           gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
