@@ -6,9 +6,9 @@
 
 | 机型 | 代号 | 内存 / 核心 | UEFI 版本 | 实机状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| 小米 Pad 7 Ultra | `jinghu` | 12 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ v79 双系统实机通过；⚠️ v80 三系统合并版（ESP 优先 + Linux）**尚未实机测试** |
-| 小米 15S Pro | `dijun` | 16 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ v7/v8 Win11 桌面实机通过；⚠️ v80 三系统合并版**尚未实机测试** |
-| 小米 Pad 7S Pro | `violin` | 12 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ v1 外置 USB 启动 Win11 Build 26300 实机通过；⚠️ v80 三系统合并版**尚未实机测试** |
+| 小米 Pad 7 Ultra | `jinghu` | 12 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ **已实机验证通过**（v80 三系统合并版：ESP 优先 Android + 异槽回退 + Win11 + Linux 选单） |
+| 小米 15S Pro | `dijun` | 16 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ **已实机验证通过**（v80 三系统合并版：ESP 优先 Android + 异槽回退 + Win11 + Linux 选单） |
+| 小米 Pad 7S Pro | `violin` | 12 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ v1 外置 USB 启动 Win11 Build 26300 已验证；⚠️ v80 三系统合并版**未实验（暂无设备实测，待社区反馈）** |
 
 ## 三系统引导与双槽全 UEFI 机制（v80 合并版）
 
