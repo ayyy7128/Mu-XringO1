@@ -888,6 +888,50 @@ ReadFileAt (
 }
 
 STATIC
+VOID
+ConnectFsControllers (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  EFI_HANDLE  *Handles = NULL;
+  UINTN       HandleCount = 0;
+  UINTN       Idx;
+  UINTN       SfsCount = 0;
+  EFI_HANDLE  *SfsHandles = NULL;
+
+  /* Fast path: bind DiskIo -> PartitionDxe -> FatDxe onto already-published BlockIo (e.g. O1UfsDxe LUN2) */
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &HandleCount, &Handles);
+  if (!EFI_ERROR (Status) && (Handles != NULL)) {
+    for (Idx = 0; Idx < HandleCount; Idx++) {
+      FeedWatchdog ();
+      gBS->ConnectController (Handles[Idx], NULL, NULL, TRUE);
+    }
+    FreePool (Handles);
+    Handles = NULL;
+  }
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &SfsCount, &SfsHandles);
+  if (!EFI_ERROR (Status) && (SfsHandles != NULL)) {
+    FreePool (SfsHandles);
+    if (SfsCount > 0U) {
+      return;
+    }
+  }
+
+  /* Fallback (e.g. USB-boot boards such as violin): connect all controllers so external ESP volumes appear */
+  HandleCount = 0;
+  Status = gBS->LocateHandleBuffer (AllHandles, NULL, NULL, &HandleCount, &Handles);
+  if (!EFI_ERROR (Status) && (Handles != NULL)) {
+    for (Idx = 0; Idx < HandleCount; Idx++) {
+      FeedWatchdog ();
+      gBS->ConnectController (Handles[Idx], NULL, NULL, TRUE);
+    }
+    FreePool (Handles);
+  }
+}
+
+STATIC
 BOOLEAN
 OpenEspAndroidBootImg (
   IN  UINT8              *HdrBuf,
@@ -914,6 +958,9 @@ OpenEspAndroidBootImg (
 
   *OutFile = NULL;
   *OutPath = NULL;
+
+  /* O1MultiBootMenuLib runs before BDS ConnectAll; bind PartitionDxe + FatDxe so ESP is visible */
+  ConnectFsControllers ();
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status) || (Handles == NULL) || (Count == 0U)) {
@@ -1445,7 +1492,18 @@ O1AndroidBootMain (
       break;
     }
     if (!FoundAndroid) {
+      UINTN       DiagSfs = 0;
+      UINTN       DiagBio = 0;
+      EFI_HANDLE  *DiagH  = NULL;
+      if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &DiagSfs, &DiagH)) && (DiagH != NULL)) {
+        FreePool (DiagH);
+        DiagH = NULL;
+      }
+      if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &DiagBio, &DiagH)) && (DiagH != NULL)) {
+        FreePool (DiagH);
+      }
       Print (L"[ERR] No ESP \\EFI\\Android\\boot.img and no valid Android kernel in boot_a/boot_b.\n");
+      Print (L"      Diag: SFS=%u BlockIo=%u LastLun2Status=%r\n", (UINT32)DiagSfs, (UINT32)DiagBio, Status);
       Status = EFI_LOAD_ERROR;
       goto Fail;
     }
