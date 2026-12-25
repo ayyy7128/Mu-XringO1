@@ -38,7 +38,7 @@
 
 #define DPU_SCENE_IDLE_VAL      0x1FFFFFC1U
 
-#define DPU_LOGO_MEM_MIN        0x24200000ULL
+#define DPU_LOGO_MEM_MIN        0x20000000ULL
 #define DPU_LOGO_MEM_MAX        0x34200000ULL
 
 #define FRAME_EOF               BIT1

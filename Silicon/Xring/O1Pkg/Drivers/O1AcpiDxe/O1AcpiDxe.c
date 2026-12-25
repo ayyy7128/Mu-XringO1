@@ -2046,9 +2046,9 @@ O1PatchWindowsKernelAtEbs (
     UINT64  Base;
     UINT64  End;
   } kSafeRam[5] = {
-    { 0x00C000000ULL, 0x024200000ULL }, /* Low RAM 1  */
+    { 0x011400000ULL, 0x020000000ULL }, /* Low RAM 1  (OS2+OS3+OS4 safe) */
     { 0x04A400000ULL, 0x05DC80000ULL }, /* Low RAM 1B (stops before jinghu rsv_mem_wifi_dma@5dc80000) */
-    { 0x074010000ULL, 0x0A0000000ULL }, /* Low RAM 2  */
+    { 0x075810000ULL, 0x0A0000000ULL }, /* Low RAM 2  (OS2+OS3+OS4 safe, after OS2 88MiB XHEE) */
     { 0x0A1100000ULL, 0x0B4000000ULL }, /* Low RAM 3  */
     { 0x104000000ULL, Bank1End       }  /* Bank 1 dynamic upper bound (0x2FFFFE000 on 12 GiB jinghu) */
   };

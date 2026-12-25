@@ -7,10 +7,10 @@
 //   Bank 1: 0x100000000 .. 0x300000000 (8 GiB, clean contiguous except last 8 KiB border_prot_mem1)
 //   Bank 2: 0x800000000 .. 0x840000000 (1 GiB, reserved above 0x805648000, omitted)
 //
-// Usable Conventional RAM exposed to Windows (~9.61 GiB; SMBIOS reports 12.0 GB installed):
-//   0x00C000000..0x024200000 : Low RAM 1  (386.00 MiB)
+// Usable Conventional RAM exposed to Windows (~9.45 GiB; OS2+OS3+OS4 universal safe layout; SMBIOS reports 12.0 GB):
+//   0x011400000..0x020000000 : Low RAM 1  (236.00 MiB, avoids HyperOS 4 early carveout & Display Reserved @ 0x20000000)
 //   0x04A400000..0x05DC80000 : Low RAM 1B (312.50 MiB, stops strictly before rsv_mem_wifi_dma @ 0x5DC80000)
-//   0x074010000..0x0A0000000 : Low RAM 2  (703.94 MiB, after XHEE @ 0x70010000..0x74010000)
+//   0x075810000..0x0A0000000 : Low RAM 2  (679.94 MiB, after HyperOS 2 88 MiB XHEE @ 0x70010000..0x75810000)
 //   0x0A1100000..0x0B4000000 : Low RAM 3  (303.00 MiB, after secure_dtb @ 0xA1000000, before reserved @ 0xB4000000)
 //   0x104000000..0x10C000000 : DXE Heap   (128.00 MiB)
 //   0x10C000000..0x2FFFFE000 : Main RAM   (7.8125 GiB, stops strictly before border_prot_mem1 @ 0x2FFFFE000)
@@ -27,14 +27,14 @@ gMemoryDescriptor[] = {
   {"DXE Heap",            0x104000000ULL, 0x08000000ULL,  AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
   {"System RAM Main",     0x10C000000ULL, 0x1F3FFE000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 
-  // Bank 0 Clean/Inherited Regions (< 4 GiB, 0 overlap with any no-map or DMA carveout)
+  // Bank 0 Clean/Inherited Regions (< 4 GiB, OS2+OS3+OS4 universal safe intersection)
   {"Android Kernel",      0x000200000ULL, 0x007E00000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK},
   {"Boot FDT",            0x008000000ULL, 0x00400000ULL,  AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
   {"Boot Initrd",         0x00A000000ULL, 0x02000000ULL,  AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
-  {"Low RAM 1",           0x00C000000ULL, 0x018200000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-  {"Display Reserved",    0x024200000ULL, 0x10000000ULL,  AddMem, MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED_XN},
+  {"Low RAM 1",           0x011400000ULL, 0x00EC00000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+  {"Display Reserved",    0x020000000ULL, 0x014200000ULL, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED_XN},
   {"Low RAM 1B",          0x04A400000ULL, 0x013880000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
-  {"Low RAM 2",           0x074010000ULL, 0x02BFF0000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
+  {"Low RAM 2",           0x075810000ULL, 0x02A7F0000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
   {"PStore",              0x0A0000000ULL, 0x00100000ULL,  AddMem, MEM_RES, UNCACHED_UNBUFFERED, Reserv, UNCACHED_UNBUFFERED_XN},
   {"Low RAM 3",           0x0A1100000ULL, 0x012F00000ULL, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
 

@@ -796,8 +796,8 @@ AllocPreferLow4G (
   EFI_STATUS            Status;
   EFI_PHYSICAL_ADDRESS  Addr;
 
-  /* Prefer Low RAM 1 (< 0x024200000, 386 MiB clean RAM right next to stock ABL 0x0A200000) */
-  Addr   = 0x0241FFFFFULL;
+  /* Prefer Low RAM 1 (< 0x020000000, OS2+OS3+OS4 safe RAM right next to stock ABL 0x0A200000) */
+  Addr   = 0x01FFFFFFFULL;
   Status = gBS->AllocatePages (AllocateMaxAddress, EfiLoaderData, Pages, &Addr);
   if (!EFI_ERROR (Status)) {
     *OutAddr = Addr;

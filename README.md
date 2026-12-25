@@ -6,9 +6,18 @@
 
 | 机型 | 代号 | 内存 / 核心 | UEFI 版本 | 实机状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| 小米 Pad 7 Ultra | `jinghu` | 12 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ **已实机验证通过**（v80 三系统合并版：ESP 优先 Android + 异槽回退 + Win11 + Linux 选单） |
-| 小米 15S Pro | `dijun` | 16 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ **已实机验证通过**（v80 三系统合并版：ESP 优先 Android + 异槽回退 + Win11 + Linux 选单） |
-| 小米 Pad 7S Pro | `violin` | 12 GiB / 10-Core SMP | `v80-multiboot-merged` | ✅ v1 外置 USB 启动 Win11 Build 26300 已验证；⚠️ v80 三系统合并版**未实验（暂无设备实测，待社区反馈）** |
+| 小米 Pad 7 Ultra | `jinghu` | 12 GiB / 10-Core SMP | `v80-os234-univ` | ✅ **已实机验证通过**（三系统合并版 + HyperOS 2/3/4 通用安全内存映射） |
+| 小米 15S Pro | `dijun` | 16 GiB / 10-Core SMP | `v80-os234-univ` | ✅ **已实机验证通过**（三系统合并版 + HyperOS 2/3/4 通用安全内存映射 + 完整 9-HID DSDT，Win11 25H2 触控/Wi-Fi 7/蓝牙/GPU/电池/按键/NPU 实测通过） |
+| 小米 Pad 7S Pro | `violin` | 12 GiB / 10-Core SMP | `v80-os234-univ` | ✅ v1 外置 USB 启动 Win11 Build 26300 已验证；⚠️ v80 OS2/3/4 通用三系统合并版**未实验（暂无设备实测，待社区反馈）** |
+
+## HyperOS 2 / 3 / 4 通用安全内存映射（`v80-os234-univ`）
+
+为兼容不同版本 HyperOS ABL 的保留内存区间（包含 HyperOS 4 早期低地址保留区、Display Logo 帧缓冲前移至 `0x20000000` 及 HyperOS 2 的 88 MiB XHEE 保留区 `0x70010000..0x75810000`），`jinghu` / `dijun` / `violin` 三机型均已统一采用交集安全内存映射与对应的 EBS 安全 RAM 白名单：
+- `Low RAM 1`：`0x011400000 .. 0x020000000`（236 MiB）
+- `Display Reserved`：`0x020000000 .. 0x034200000`（`DPU_LOGO_MEM_MIN = 0x20000000`）
+- `Low RAM 1B`：`0x04A400000 .. 0x05DC80000`（312.5 MiB）
+- `Low RAM 2`：`0x075810000 .. 0x0A0000000`（679.94 MiB）
+- `Low RAM 3`：`0x0A1100000 .. 0x0B4000000`（303 MiB）
 
 ## 三系统引导与双槽全 UEFI 机制（v80 合并版）
 
