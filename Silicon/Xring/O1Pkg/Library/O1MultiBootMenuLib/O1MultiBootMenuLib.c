@@ -36,13 +36,14 @@
 extern EFI_GUID gO1AndroidBootFileGuid;
 extern EFI_GUID gO1LinuxBootFileGuid;
 
-#define MENU_ITEM_COUNT        4U
+#define MENU_ITEM_COUNT        5U
 #define MENU_AUTO_SECONDS      5U
 #define MENU_POLL_US           50000U   /* 50 ms */
 #define MENU_TICKS_PER_SEC     20U
 #define O1_WDT_CRR_ADDR        0x0EC00C00CULL
 #define O1_WDT_FEED_VAL        0x76U
 #define O1_ANDROID_MODE_ADDR   0x100480018ULL
+#define O1_ANDROID_MODE_REC    0x4F315245434F5652ULL /* "O1RECOVR" */
 
 STATIC
 VOID
@@ -284,8 +285,9 @@ DrawMenuScreen (
   STATIC CONST CHAR8  *Items[MENU_ITEM_COUNT] = {
     "1. WINDOWS 11 ARM64 (ESP)",
     "2. ANDROID HYPEROS (AUTO SLOT)",
-    "3. LINUX",
-    "4. POWER OFF"
+    "3. ANDROID RECOVERY",
+    "4. LINUX",
+    "5. POWER OFF"
   };
   UINTN                          W;
   UINTN                          H;
@@ -336,14 +338,14 @@ DrawMenuScreen (
   CardX   = (W - CardW) / 2U;
   CardY   = (H - CardH) / 2U;
 
-  HeaderOff = CardH / 10U;
-  ItemsTop  = CardH / 4U;
-  FootOff   = CardH - CardH / 8U;
-  ItemH     = (CardH * 13U) / 100U;
-  if (ItemH < 8U * Scale + 24U) {
-    ItemH = 8U * Scale + 24U;
+  HeaderOff = (CardH * 16U) / 100U;
+  ItemsTop  = (CardH * 21U) / 100U;
+  FootOff   = CardH - (CardH * 10U) / 100U;
+  ItemH     = (CardH * 11U) / 100U;
+  if (ItemH < 8U * Scale + 20U) {
+    ItemH = 8U * Scale + 20U;
   }
-  ItemGap   = (CardH * 3U) / 100U;
+  ItemGap   = (CardH * 2U) / 100U;
 
   ColBg     = MakeRgb (12, 16, 24);
   ColCard   = MakeRgb (22, 30, 44);
@@ -527,7 +529,7 @@ RunO1MultiBootMenu (
         NeedRedraw = TRUE;
         continue;
       }
-      if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'4')) {
+      if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= L'5')) {
         Selected   = (UINTN)(Key.UnicodeChar - L'1');
         AutoActive = FALSE;
         Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
@@ -550,6 +552,16 @@ RunO1MultiBootMenu (
           NeedRedraw = TRUE;
           continue;
         } else if (Selected == 2) {
+          DrawMenuScreen (Gop, Selected, FALSE, 0, "LOADING ANDROID RECOVERY...");
+          gBS->Stall (150000);
+          *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = O1_ANDROID_MODE_REC;
+          (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);
+          /* Only reached if Recovery boot returned an error */
+          AutoActive = FALSE;
+          ClearedBg  = FALSE;
+          NeedRedraw = TRUE;
+          continue;
+        } else if (Selected == 3) {
           DrawMenuScreen (Gop, Selected, FALSE, 0, "LOADING LINUX...");
           gBS->Stall (150000);
           (VOID)LaunchFvApplication (&gO1LinuxBootFileGuid);
@@ -558,7 +570,7 @@ RunO1MultiBootMenu (
           ClearedBg  = FALSE;
           NeedRedraw = TRUE;
           continue;
-        } else if (Selected == 3) {
+        } else if (Selected == 4) {
           DrawMenuScreen (Gop, Selected, FALSE, 0, "SHUTTING DOWN...");
           gBS->Stall (300000);
           gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);

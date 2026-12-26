@@ -21,13 +21,14 @@
 
 ## 三系统引导与双槽全 UEFI 机制（v80 合并版）
 
-开机选单提供 4 项（默认 5 秒自动进 Windows，音量键上下选择、电源键确认）：
+开机选单提供 5 项（默认 5 秒自动进 Windows，音量键上下选择、电源键确认）：
 1. **WINDOWS 11 ARM64 (ESP)**：引导 ESP 分区中的 Windows Boot Manager（支持 Win11 25H2 与 Build 26300 双版本 EBS 补丁；`violin` 同步保留外置 USB 启动支持）。
 2. **ANDROID HYPEROS (AUTO SLOT)**：
-   - **第一优先级（ESP 优先）**：优先遍历 ESP 等 FAT 文件系统查找 `\EFI\Android\boot.img`（兼容 `boot_a.img` / `boot_b.img` / `\Android\boot.img`），校验为合法 ARM64 Android 内核后配对 LUN2 上有效的 `vendor_boot_<slot>` / `init_boot_<slot>` / `vbmeta_<slot>` 直启 Android（支持**双槽全刷 UEFI**）。
+   - **第一优先级（ESP 优先）**：先自动挂载 ESP 文件系统并查找 `\EFI\Android\boot.img`（兼容 `boot_a.img` / `boot_b.img` / `\Android\boot.img`），校验为合法 ARM64 Android 内核后配对 LUN2 上有效的 `vendor_boot_<slot>` / `init_boot_<slot>` / `vbmeta_<slot>` 直启 Android（支持**双槽全刷 UEFI**）。
    - **第二优先级（异槽回退）**：若 ESP 中未找到有效 `boot.img`，自动回退扫描对端槽位（及另一槽位）LUN2 上的 Android `boot_<slot>`。
-3. **LINUX**：通过 `O1LinuxBoot.efi` 从 ESP 加载 `\LINUX\Image`（自动回退 `\STEAMOS\Image`）、可选 `initramfs.img` 与 `cmdline.txt` 直接启动 ARM64 Linux。
-4. **POWER OFF**：干净关机。
+3. **ANDROID RECOVERY**：支持**双槽全 UEFI 场景直启原厂 Android Recovery**！复用 ESP `\EFI\Android\boot.img`（或回退 `boot_<slot>`）内核，配对 `vendor_boot_<slot>` + `recovery_<slot>`（若无独立 `recovery` 分区则加载 `vendor_boot` 内 Recovery ramdisk），自动移除 `androidboot.force_normal_boot` 直接引导进入 Recovery。
+4. **LINUX**：通过 `O1LinuxBoot.efi` 从 ESP 加载 `\LINUX\Image`（自动回退 `\STEAMOS\Image`）、可选 `initramfs.img` 与 `cmdline.txt` 直接启动 ARM64 Linux。
+5. **POWER OFF**：干净关机。
 
 ## 配套 KernelSU 模块 (`tools/O1-ESP-Boot-Sync-KSU`)
 

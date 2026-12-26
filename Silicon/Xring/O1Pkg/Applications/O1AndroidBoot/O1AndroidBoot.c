@@ -29,6 +29,7 @@
 #define O1_ANDROID_MODE_ADDR    0x100480018ULL
 #define O1_ANDROID_MODE_DBG     0x4F31444247574454ULL /* "O1DBGWDT" */
 #define O1_ANDROID_MODE_VIEW    0x4F315053544F5245ULL /* "O1PSTORE" */
+#define O1_ANDROID_MODE_REC     0x4F315245434F5652ULL /* "O1RECOVR" */
 #define O1_PSTORE_BASE          0x0A0000000ULL
 #define O1_PSTORE_LINUX_SIZE    0x000C0000U           /* 0xA0000000..0xA00BFFFF (dmesg+console), leave UEFI 0xA00C0000 intact */
 #define O1_PSTORE_CONSOLE_OFF   0x000040000U
@@ -396,6 +397,101 @@ SetOrReplaceBootconfigKey (
 }
 
 STATIC
+VOID
+RemoveBootconfigKey (
+  IN OUT CHAR8        *Buf,
+  IN OUT UINTN        *Len,
+  IN     CONST CHAR8  *Key
+  )
+{
+  UINTN  KeyLen;
+  UINTN  Pos;
+
+  if ((Buf == NULL) || (Len == NULL) || (Key == NULL)) {
+    return;
+  }
+  KeyLen = AsciiStrLen (Key);
+  Pos    = 0;
+  while (Pos < *Len) {
+    UINTN  LineStart = Pos;
+    UINTN  LineEnd   = Pos;
+    UINTN  S;
+
+    while ((LineEnd < *Len) && (Buf[LineEnd] != '\n')) {
+      LineEnd++;
+    }
+    if ((LineEnd < *Len) && (Buf[LineEnd] == '\n')) {
+      LineEnd++;
+    }
+
+    S = LineStart;
+    while ((S < LineEnd) && ((Buf[S] == ' ') || (Buf[S] == '\t'))) {
+      S++;
+    }
+    if (((LineEnd - S) >= KeyLen) && (CompareMem (Buf + S, Key, KeyLen) == 0)) {
+      UINTN  After = S + KeyLen;
+      while ((After < LineEnd) && ((Buf[After] == ' ') || (Buf[After] == '\t'))) {
+        After++;
+      }
+      if ((After < LineEnd) && (Buf[After] == '=')) {
+        UINTN  Rem = *Len - LineEnd;
+        if (Rem > 0) {
+          CopyMem (Buf + LineStart, Buf + LineEnd, Rem);
+        }
+        *Len -= (LineEnd - LineStart);
+        ZeroMem (Buf + *Len, LineEnd - LineStart);
+        Pos = LineStart;
+        continue;
+      }
+    }
+    Pos = LineEnd;
+  }
+}
+
+STATIC
+VOID
+RemoveCmdlineTokensWithPrefix (
+  IN OUT CHAR8        *Cmdline,
+  IN     CONST CHAR8  *Prefix
+  )
+{
+  UINTN  PrefLen;
+  CHAR8  *Read;
+  CHAR8  *Write;
+
+  if ((Cmdline == NULL) || (Prefix == NULL)) {
+    return;
+  }
+  PrefLen = AsciiStrLen (Prefix);
+  Read    = Cmdline;
+  Write   = Cmdline;
+  while (*Read != '\0') {
+    while ((*Read == ' ') || (*Read == '\t')) {
+      Read++;
+    }
+    if (*Read == '\0') {
+      break;
+    }
+    CHAR8  *Start = Read;
+    while ((*Read != '\0') && (*Read != ' ') && (*Read != '\t')) {
+      Read++;
+    }
+    UINTN  TokLen = (UINTN)(Read - Start);
+    if ((TokLen >= PrefLen) && (CompareMem (Start, Prefix, PrefLen) == 0)) {
+      continue;
+    }
+    if (Write != Cmdline) {
+      *Write++ = ' ';
+    }
+    if (Write != Start) {
+      CopyMem (Write, Start, TokLen);
+    }
+    Write += TokLen;
+  }
+  *Write = '\0';
+}
+
+STATIC
 EFI_STATUS
 LocateLun2AndPartitions (
   IN  CHAR8                  TargetSlotChar,
@@ -403,6 +499,7 @@ LocateLun2AndPartitions (
   OUT O1_GPT_PART            *BootA,
   OUT O1_GPT_PART            *InitBootA,
   OUT O1_GPT_PART            *VendorBootA,
+  OUT O1_GPT_PART            *RecoveryA,
   OUT O1_GPT_PART            *VbmetaA,
   OUT O1_GPT_PART            *VbmetaSysA,
   OUT O1_GPT_PART            *VbmetaVndA
@@ -417,6 +514,7 @@ LocateLun2AndPartitions (
   ZeroMem (BootA, sizeof (*BootA));
   ZeroMem (InitBootA, sizeof (*InitBootA));
   ZeroMem (VendorBootA, sizeof (*VendorBootA));
+  ZeroMem (RecoveryA, sizeof (*RecoveryA));
   ZeroMem (VbmetaA, sizeof (*VbmetaA));
   ZeroMem (VbmetaSysA, sizeof (*VbmetaSysA));
   ZeroMem (VbmetaVndA, sizeof (*VbmetaVndA));
@@ -476,6 +574,7 @@ LocateLun2AndPartitions (
     ZeroMem (BootA, sizeof (*BootA));
     ZeroMem (InitBootA, sizeof (*InitBootA));
     ZeroMem (VendorBootA, sizeof (*VendorBootA));
+    ZeroMem (RecoveryA, sizeof (*RecoveryA));
     ZeroMem (VbmetaA, sizeof (*VbmetaA));
     ZeroMem (VbmetaSysA, sizeof (*VbmetaSysA));
     ZeroMem (VbmetaVndA, sizeof (*VbmetaVndA));
@@ -495,6 +594,10 @@ LocateLun2AndPartitions (
           InitBootA->FirstLba = FirstLba; InitBootA->LastLba = LastLba; InitBootA->Found = TRUE;
         } else if (GptNameEquals (Ent + 56, L"vendor_boot_b")) {
           VendorBootA->FirstLba = FirstLba; VendorBootA->LastLba = LastLba; VendorBootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"recovery_b")) {
+          RecoveryA->FirstLba = FirstLba; RecoveryA->LastLba = LastLba; RecoveryA->Found = TRUE;
+        } else if (!RecoveryA->Found && GptNameEquals (Ent + 56, L"recovery")) {
+          RecoveryA->FirstLba = FirstLba; RecoveryA->LastLba = LastLba; RecoveryA->Found = TRUE;
         } else if (GptNameEquals (Ent + 56, L"vbmeta_b")) {
           VbmetaA->FirstLba = FirstLba; VbmetaA->LastLba = LastLba; VbmetaA->Found = TRUE;
         } else if (GptNameEquals (Ent + 56, L"vbmeta_system_b")) {
@@ -509,6 +612,10 @@ LocateLun2AndPartitions (
           InitBootA->FirstLba = FirstLba; InitBootA->LastLba = LastLba; InitBootA->Found = TRUE;
         } else if (GptNameEquals (Ent + 56, L"vendor_boot_a")) {
           VendorBootA->FirstLba = FirstLba; VendorBootA->LastLba = LastLba; VendorBootA->Found = TRUE;
+        } else if (GptNameEquals (Ent + 56, L"recovery_a")) {
+          RecoveryA->FirstLba = FirstLba; RecoveryA->LastLba = LastLba; RecoveryA->Found = TRUE;
+        } else if (!RecoveryA->Found && GptNameEquals (Ent + 56, L"recovery")) {
+          RecoveryA->FirstLba = FirstLba; RecoveryA->LastLba = LastLba; RecoveryA->Found = TRUE;
         } else if (GptNameEquals (Ent + 56, L"vbmeta_a")) {
           VbmetaA->FirstLba = FirstLba; VbmetaA->LastLba = LastLba; VbmetaA->Found = TRUE;
         } else if (GptNameEquals (Ent + 56, L"vbmeta_system_a")) {
@@ -1308,6 +1415,7 @@ O1AndroidBootMain (
   O1_GPT_PART            BootA;
   O1_GPT_PART            InitBootA;
   O1_GPT_PART            VendorBootA;
+  O1_GPT_PART            RecoveryA;
   O1_GPT_PART            VbmetaA;
   O1_GPT_PART            VbmetaSysA;
   O1_GPT_PART            VbmetaVndA;
@@ -1336,9 +1444,12 @@ O1AndroidBootMain (
   UINT64                 VndrBcOff;
   CHAR8                  BootCmdline[1537];
   CHAR8                  VndrCmdline[2049];
+  CHAR8                  RecCmdline[1537];
   UINT8                  *VrtBuf = NULL;
   UINT32                 InitRdSize = 0;
   UINT64                 InitRdOff  = 0;
+  UINT32                 RecRdSize  = 0;
+  UINT64                 RecRdOff   = 0;
   CHAR8                  *BcText = NULL;
   UINTN                  BcTextLen = 0;
   UINTN                  BcTextCap = 0;
@@ -1362,7 +1473,9 @@ O1AndroidBootMain (
   UINTN                  Retry;
   UINT64                 BootMode;
   BOOLEAN                DebugWdtMode;
+  BOOLEAN                RecoveryMode;
 
+  ZeroMem (RecCmdline, sizeof (RecCmdline));
   BootMode = *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR;
   *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = 0ULL;
   if (BootMode == O1_ANDROID_MODE_VIEW) {
@@ -1370,6 +1483,7 @@ O1AndroidBootMain (
     return EFI_SUCCESS;
   }
   DebugWdtMode = (BootMode == O1_ANDROID_MODE_DBG);
+  RecoveryMode = (BootMode == O1_ANDROID_MODE_REC);
 
   if (gST->ConOut != NULL) {
     gST->ConOut->ClearScreen (gST->ConOut);
@@ -1379,6 +1493,8 @@ O1AndroidBootMain (
     Print (L"=== Project Silicium -> Android (Auto Slot) DEBUG (WDT->PSTORE) ===\n\n");
     ZeroMem ((VOID *)(UINTN)O1_PSTORE_BASE, O1_PSTORE_LINUX_SIZE);
     WriteBackDataCacheRange ((VOID *)(UINTN)O1_PSTORE_BASE, O1_PSTORE_LINUX_SIZE);
+  } else if (RecoveryMode) {
+    Print (L"=== Project Silicium -> Android Recovery Direct Boot ===\n\n");
   } else {
     Print (L"=== Project Silicium -> Android (Auto Slot) Direct Boot ===\n\n");
   }
@@ -1412,7 +1528,7 @@ O1AndroidBootMain (
       UINT32  CandVndrVer;
       UINT32  CandVndrPage;
 
-      Status = LocateLun2AndPartitions (CandSlot, &Bio, &BootA, &InitBootA, &VendorBootA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
+      Status = LocateLun2AndPartitions (CandSlot, &Bio, &BootA, &InitBootA, &VendorBootA, &RecoveryA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
       if (EFI_ERROR (Status)) {
         continue;
       }
@@ -1448,7 +1564,7 @@ O1AndroidBootMain (
       UINT32  CandVndrVer;
       UINT32  CandVndrPage;
 
-      Status = LocateLun2AndPartitions (CandSlot, &Bio, &BootA, &InitBootA, &VendorBootA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
+      Status = LocateLun2AndPartitions (CandSlot, &Bio, &BootA, &InitBootA, &VendorBootA, &RecoveryA, &VbmetaA, &VbmetaSysA, &VbmetaVndA);
       if (EFI_ERROR (Status)) {
         continue;
       }
@@ -1619,7 +1735,19 @@ O1AndroidBootMain (
     }
   }
 
-  if (InitBootA.Found) {
+  if (RecoveryMode && RecoveryA.Found) {
+    Status = ReadPartAligned (Bio, &RecoveryA, 0, 4096U, HdrBuf);
+    if (!EFI_ERROR (Status) && (CompareMem (HdrBuf, "ANDROID!", 8) == 0)) {
+      UINT32  RecKernSz = ReadLe32 (HdrBuf + 8);
+      RecRdSize = ReadLe32 (HdrBuf + 12);
+      RecRdOff  = BOOT_IMG_PAGE_SIZE + ALIGN_UP_U64 (RecKernSz, BOOT_IMG_PAGE_SIZE);
+      CopyMem (RecCmdline, HdrBuf + 44, 1536);
+      RecCmdline[1536] = '\0';
+      (VOID)PatchSlotSuffixTo (RecCmdline, AsciiStrLen (RecCmdline), TargetSlotChar);
+    }
+  }
+
+  if (InitBootA.Found && !(RecoveryMode && (RecRdSize > 0U))) {
     Status = ReadPartAligned (Bio, &InitBootA, 0, 4096U, HdrBuf);
     if (!EFI_ERROR (Status) && (CompareMem (HdrBuf, "ANDROID!", 8) == 0)) {
       UINT32  IbKernSz = ReadLe32 (HdrBuf + 8);
@@ -1651,11 +1779,17 @@ O1AndroidBootMain (
 
   SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.slot_suffix", SlotSuffixStr);
   if (!GotLiveBc) {
-    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.force_normal_boot", "1");
+    if (!RecoveryMode) {
+      SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.force_normal_boot", "1");
+    }
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.dynamic_partitions", "true");
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.boot_devices", "soc/e1a40000.dwc_ufs");
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.verifiedbootstate", "orange");
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.device_state", "unlocked");
+  }
+  if (RecoveryMode) {
+    /* Android GKI first_stage_init enters Recovery when force_normal_boot != 1 */
+    RemoveBootconfigKey (BcText, &BcTextLen, "androidboot.force_normal_boot");
   }
 
   /* Patch vbmeta.digest / vbmeta.size / veritymode from Slot _a (prevent Slot _b vbmeta leak!) */
@@ -1710,9 +1844,11 @@ O1AndroidBootMain (
     }
   }
 
-  /* Assemble combined initrd: vendor_ramdisk (non-recovery) + init_boot_a + boot_a_rd + bootconfig.
-   * Place at exact stock ABL address 0x0A200000 (ExtractLiveBootconfig already copied BcText to heap). */
-  TotalRdCap = (UINTN)VndrRdSz + (UINTN)InitRdSize + (UINTN)BootRdSize + (UINTN)BcAlignedSz + 4096U;
+  /* Assemble combined initrd:
+   *   Normal   : vendor_ramdisk (non-recovery) + init_boot_<slot> + boot_rd + bootconfig
+   *   Recovery : vendor_ramdisk (all/recovery) + recovery_<slot> (or init_boot) + boot_rd + bootconfig (no force_normal_boot)
+   */
+  TotalRdCap = (UINTN)VndrRdSz + (UINTN)InitRdSize + (UINTN)RecRdSize + (UINTN)BootRdSize + (UINTN)BcAlignedSz + 4096U;
   if ((UINT64)TotalRdCap <= (O1_ABL_INITRD_LIMIT - O1_ABL_INITRD_BASE)) {
     InitrdBase = O1_ABL_INITRD_BASE;
     ZeroMem ((VOID *)(UINTN)InitrdBase, TotalRdCap);
@@ -1726,8 +1862,13 @@ O1AndroidBootMain (
     ZeroMem ((VOID *)(UINTN)InitrdBase, InitrdPages * EFI_PAGE_SIZE);
   }
 
-  Print (L"[3/5] Loading vendor_boot_%c (%u KiB, vrt=%u) + init_boot_%c (%u KiB)...\n",
-         (CHAR16)TargetSlotChar, VndrRdSz / 1024U, VndrVrtNum, (CHAR16)TargetSlotChar, InitRdSize / 1024U);
+  if (RecoveryMode) {
+    Print (L"[3/5] Loading vendor_boot_%c (%u KiB, vrt=%u) + recovery_%c (%u KiB) [RECOVERY]...\n",
+           (CHAR16)TargetSlotChar, VndrRdSz / 1024U, VndrVrtNum, (CHAR16)TargetSlotChar, RecRdSize / 1024U);
+  } else {
+    Print (L"[3/5] Loading vendor_boot_%c (%u KiB, vrt=%u) + init_boot_%c (%u KiB)...\n",
+           (CHAR16)TargetSlotChar, VndrRdSz / 1024U, VndrVrtNum, (CHAR16)TargetSlotChar, InitRdSize / 1024U);
+  }
 
   if (VrtBuf != NULL) {
     UINT32  Idx;
@@ -1737,7 +1878,10 @@ O1AndroidBootMain (
       UINT32       SegOff = ReadLe32 (Ent + 4);
       UINT32       SegTyp = ReadLe32 (Ent + 8);
 
-      if ((SegSz == 0) || (SegTyp == VENDOR_RAMDISK_TYPE_RECOVERY)) {
+      if (SegSz == 0) {
+        continue;
+      }
+      if (!RecoveryMode && (SegTyp == VENDOR_RAMDISK_TYPE_RECOVERY)) {
         continue;
       }
       if ((UINT64)SegOff + (UINT64)SegSz > (UINT64)VndrRdSz) {
@@ -1763,6 +1907,15 @@ O1AndroidBootMain (
       goto Fail;
     }
     RdPos += VndrRdSz;
+  }
+
+  if (RecoveryMode && (RecRdSize > 0U)) {
+    Status = ReadPartAligned (Bio, &RecoveryA, RecRdOff, RecRdSize, (UINT8 *)(UINTN)InitrdBase + RdPos);
+    if (EFI_ERROR (Status)) {
+      Print (L"[ERR] Read recovery_%c ramdisk failed (%r)\n", (CHAR16)TargetSlotChar, Status);
+      goto Fail;
+    }
+    RdPos += RecRdSize;
   }
 
   if (InitRdSize > 0U) {
@@ -1850,10 +2003,16 @@ O1AndroidBootMain (
         CopyMem (NewBa, Ba, (UINTN)BaLen);
         ActualBaLen = AsciiStrLen (NewBa);
         (VOID)PatchSlotSuffixTo (NewBa, ActualBaLen, TargetSlotChar);
-        /* Merge any tokens present in vendor_boot_a / boot_a cmdline (e.g. androidboot.selinux=permissive) */
+        /* Merge any tokens present in vendor_boot_a / boot_a / recovery_a cmdline */
         AppendMissingCmdlineTokens (NewBa, NewBaCap, VndrCmdline);
         AppendMissingCmdlineTokens (NewBa, NewBaCap, BootCmdline);
+        if (RecoveryMode && (RecCmdline[0] != '\0')) {
+          AppendMissingCmdlineTokens (NewBa, NewBaCap, RecCmdline);
+        }
         AppendMissingCmdlineTokens (NewBa, NewBaCap, "bootconfig");
+        if (RecoveryMode) {
+          RemoveCmdlineTokensWithPrefix (NewBa, "androidboot.force_normal_boot=");
+        }
         if (DebugWdtMode) {
           /* Debug mode: force immediate 10s RCU stall panic + ignore_loglevel so console-ramoops captures initcall_debug */
           AppendMissingCmdlineTokens (
