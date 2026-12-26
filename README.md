@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | 小米 Pad 7 Ultra | `jinghu` | 12 GiB / 10-Core SMP | `v80-os234-univ` | ✅ **已实机验证通过**（三系统合并版 + HyperOS 2/3/4 通用安全内存映射） |
 | 小米 15S Pro | `dijun` | 16 GiB / 10-Core SMP | `v80-os234-univ` | ✅ **已实机验证通过**（三系统合并版 + HyperOS 2/3/4 通用安全内存映射 + 完整 9-HID DSDT，Win11 25H2 触控/Wi-Fi 7/蓝牙/GPU/电池/按键/NPU 实测通过） |
-| 小米 Pad 7S Pro | `violin` | 12 GiB / 10-Core SMP | `v80-os234-univ` | ✅ v1 外置 USB 启动 Win11 Build 26300 已验证；⚠️ v80 OS2/3/4 通用三系统合并版**未实验（暂无设备实测，待社区反馈）** |
+| 小米 Pad 7S Pro | `violin` | 12 GiB / 10-Core SMP | `v80-os234-univ` | ✅ **已实机验证通过**（对齐 `jinghu` 架构：内置 UFS `QCOM24A5` + HyperOS 2/3/4 通用安全内存映射 + 5 项多系统选单，已实测进 Windows 11 桌面） |
 
 ## HyperOS 2 / 3 / 4 通用安全内存映射（`v80-os234-univ`）
 
@@ -22,7 +22,7 @@
 ## 三系统引导与双槽全 UEFI 机制（v80 合并版）
 
 开机选单提供 5 项（默认 5 秒自动进 Windows，音量键上下选择、电源键确认）：
-1. **WINDOWS 11 ARM64 (ESP)**：引导 ESP 分区中的 Windows Boot Manager（支持 Win11 25H2 与 Build 26300 双版本 EBS 补丁；`violin` 同步保留外置 USB 启动支持）。
+1. **WINDOWS 11 ARM64 (ESP)**：引导 ESP 分区中的 Windows Boot Manager（支持 Win11 25H2 与 Build 26300 双版本 EBS 补丁；三机型统一采用内置 UFS `UFS0 (ACPI\QCOM24A5)` + 延迟 xHCI 初始化架构，避免 DXE 阶段占用 xHCI 影响 Windows 启动）。
 2. **ANDROID HYPEROS (AUTO SLOT)**：
    - **第一优先级（ESP 优先）**：先自动挂载 ESP 文件系统并查找 `\EFI\Android\boot.img`（兼容 `boot_a.img` / `boot_b.img` / `\Android\boot.img`），校验为合法 ARM64 Android 内核后配对 LUN2 上有效的 `vendor_boot_<slot>` / `init_boot_<slot>` / `vbmeta_<slot>` 直启 Android（支持**双槽全刷 UEFI**）。
    - **第二优先级（异槽回退）**：若 ESP 中未找到有效 `boot.img`，自动回退扫描对端槽位（及另一槽位）LUN2 上的 Android `boot_<slot>`。
@@ -47,7 +47,7 @@
   - `Applications/O1AndroidBoot` & `Applications/O1LinuxBoot` & `Library/O1MultiBootMenuLib`：三系统合并选单（ESP 优先 Android + 异槽回退 + Linux 直启）
 - `Platforms/Xiaomi/jinghuPkg/`：小米 Pad 7 Ultra 内存映射（12 GiB）、SMBIOS 与 ACPI DSDT
 - `Platforms/Xiaomi/dijunPkg/`：小米 15S Pro 内存映射（16 GiB）、SMBIOS 与 ACPI DSDT
-- `Platforms/Xiaomi/violinPkg/`：小米 Pad 7S Pro 内存映射（12 GiB）、SMBIOS (`25053RP5CC`)、UEFI 外置 USB 引导配置与纯外置 USB 安全版 ACPI DSDT（含 `XRNG3653` 触控，暂不暴露内置 `UFS0` 以保护原厂 GPT）
+- `Platforms/Xiaomi/violinPkg/`：小米 Pad 7S Pro 内存映射（12 GiB）、SMBIOS (`25053RP5CC`) 与对齐 `jinghu` 架构的 ACPI DSDT（含内置 `UFS0 (ACPI\QCOM24A5)` 与 `XRNG3653` Novatek 触控）
 - `BootShim/`：Linux Image 头部垫片（`REQUIRES_KERNEL_HEADER=1` 输出标准 64B ARM64 Image 头并 4 KiB 对齐，兼容 `violin` ABL 校验）
 - `tools/O1-ESP-Boot-Sync-KSU/`：KernelSU ESP Boot 自动/手动同步模块源码
 - `scripts/`：WSL CLANGDWARF 编译打包参考脚本

@@ -38,12 +38,5 @@
   # be persisted to \O1USB.LOG even when xHCI bring-up fails.
   INF O1Pkg/Drivers/O1AcpiDxe/O1AcpiDxe.inf
 
-  # USB host stack (DWC3 xHCI registered by O1AcpiDxe as non-discoverable)
-  INF MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
-  INF MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
-  INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
-  INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
-  INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
-
   # BDS
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf

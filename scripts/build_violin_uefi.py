@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-VERSION = "v1"
+VERSION = "v80-os234-univ"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 FD_BASE = "0x100000000"
@@ -32,7 +32,7 @@ FD_SIZE_BYTES = 0x400000
 
 # Markers verified inside compiled EFI binaries (prevents cross-board mixups)
 FD_REQUIRED = (
-    b"XRVL_V01", b"XRVL_F01",
+    b"XRVL_V03", b"XRVL_F03", b"QCOM24A5",
     b"XRNG3653", b"XRNG0925", b"POG0", b"HAL0", b"BTN0", b"AUD0", b"RTCT",
 )
 FD_REQUIRED_UTF16 = ("Xiaomi Pad 7S Pro", "NT36536")

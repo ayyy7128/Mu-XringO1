@@ -1,7 +1,7 @@
 /*
  * violin (Xiaomi Pad 7S Pro / XRING O1) ACPI DSDT fallback (10-Core SMP, no xHCI)
  */
-DefinitionBlock ("", "DSDT", 2, "XRINGO", "XRVL_F01", 0x00000001)
+DefinitionBlock ("", "DSDT", 2, "XRINGO", "XRVL_F03", 0x00000001)
 {
     Scope (\_SB)
     {
@@ -94,6 +94,25 @@ DefinitionBlock ("", "DSDT", 2, "XRINGO", "XRVL_F01", 0x00000001)
                     0x0000000000000000, 0x0000000000001000)
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 348 }
             })
+        }
+
+        Device (UFS0)
+        {
+            Name (_HID, "QCOM24A5")
+            Name (_UID, 0)
+            Name (_STA, 0x0F)
+            Name (_CCA, Zero)
+            Name (_CRS, ResourceTemplate ()
+            {
+                Memory32Fixed (ReadWrite, 0xE1A40000, 0x0001C000)
+                Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 75 }
+            })
+
+            Device (DEV0)
+            {
+                Name (_ADR, 8)
+                Name (_RMV, 0)
+            }
         }
 
         Device (TCHP)
