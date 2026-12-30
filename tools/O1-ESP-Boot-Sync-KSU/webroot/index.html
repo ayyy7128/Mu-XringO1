@@ -46,7 +46,7 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 body {
   margin: 0;
-  padding: 16px 14px 36px;
+  padding: 16px 14px 40px;
   font-family: -apple-system, "MiSans", "PingFang SC", "Noto Sans CJK SC", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
@@ -90,9 +90,28 @@ body {
 .btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .btn-primary { background: var(--accent); color: #fff; width: 100%; }
-.btn-ghost { background: var(--sub); color: var(--text); padding: 8px 12px; font-size: 13px; border-radius: 12px; }
+.btn-ghost { background: var(--sub); color: var(--text); padding: 9px 13px; font-size: 13px; border-radius: 12px; }
 .btn-row { display: flex; gap: 8px; margin-top: 10px; }
 .btn-row .btn-primary { flex: 1; }
+.os-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 4px; }
+.os-btn {
+  appearance: none; border: 1.5px solid var(--border); background: var(--sub); color: var(--text);
+  border-radius: 14px; padding: 11px 12px; font-size: 14px; font-weight: 600; cursor: pointer;
+  display: flex; align-items: center; justify-content: space-between;
+  transition: border-color .15s, background .15s, transform .08s;
+}
+.os-btn:active { transform: scale(0.98); }
+.os-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.os-btn.active {
+  border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
+}
+.os-btn .tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(13,132,255,.15); color: var(--accent); }
+.sel-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.sel-row label { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+select.mi-select {
+  flex: 1; border: 1px solid var(--border); background: var(--sub); color: var(--text);
+  border-radius: 12px; padding: 8px 10px; font-size: 13px; outline: none;
+}
 .fw-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 12px; }
 .fw-item {
   background: var(--sub); border-radius: 14px; padding: 10px 12px;
@@ -102,10 +121,11 @@ body {
 .fw-name { font-size: 13.5px; font-weight: 600; word-break: break-all; }
 .notice {
   background: var(--accent-soft); color: var(--accent);
-  border-radius: 14px; padding: 10px 12px; font-size: 12.5px; margin-bottom: 12px;
+  border-radius: 14px; padding: 10px 12px; font-size: 12.5px; margin-bottom: 10px;
 }
 .notice-ok { background: var(--ok-soft); color: var(--ok); }
 .notice-warn { background: var(--warn-soft); color: var(--warn); }
+.notice-err { background: var(--err-soft); color: var(--err); }
 pre.log {
   margin: 0; padding: 12px; border-radius: 14px;
   background: var(--term-bg); color: var(--term-fg);
@@ -121,7 +141,7 @@ pre.log {
   <div class="header">
     <div class="title-box">
       <h1>O1 多系统助手</h1>
-      <p>小米玄戒 XRING O1 · ESP Boot &amp; 固件同步</p>
+      <p>小米玄戒 XRING O1 · 默认系统 / UEFI 更新 / Boot &amp; 固件</p>
     </div>
     <button class="btn btn-ghost" id="btnRefresh" onclick="refreshAll()">刷新状态</button>
   </div>
@@ -129,21 +149,55 @@ pre.log {
   <!-- 设备状态 -->
   <div class="card">
     <div class="card-head">
-      <h2 class="card-title">设备与 ESP 状态</h2>
+      <h2 class="card-title">设备与多系统状态</h2>
       <span class="pill pill-muted" id="pillEnv">检测中…</span>
     </div>
     <div class="grid">
       <div class="stat"><div class="k">设备 / 代号</div><div class="v" id="stDevice">—</div></div>
-      <div class="stat"><div class="k">当前活动槽位</div><div class="v" id="stSlot">—</div></div>
-      <div class="stat"><div class="k">ESP 分区</div><div class="v" id="stEsp">—</div></div>
+      <div class="stat"><div class="k">活动 Android 槽 / UEFI 槽</div><div class="v" id="stSlot">—</div></div>
+      <div class="stat"><div class="k">当前默认启动系统</div><div class="v" id="stDefOs">—</div></div>
       <div class="stat"><div class="k">待提取固件</div><div class="v" id="stReqCount">—</div></div>
     </div>
   </div>
 
-  <!-- 1. 同步 Android Boot 到 ESP -->
+  <!-- 1. UEFI 默认启动系统 -->
   <div class="card">
     <div class="card-head">
-      <h2 class="card-title">1. 同步 Android Boot 到 ESP</h2>
+      <h2 class="card-title">1. UEFI 默认启动系统</h2>
+      <span class="pill pill-info" id="pillDefOs">Windows 11</span>
+    </div>
+    <p class="desc">修改写入 ESP:\EFI\O1Boot\default.txt，重启进入 UEFI 菜单后倒计时自动启动所选系统（也可在 UEFI 界面同时按 <b>Vol+ &amp; Vol-</b> 锁定默认）。</p>
+    <div class="os-grid" id="osGrid"></div>
+  </div>
+
+  <!-- 2. 在线更新 UEFI -->
+  <div class="card">
+    <div class="card-head">
+      <h2 class="card-title">2. 在线更新 UEFI (Mu-XringO1)</h2>
+      <span class="pill pill-muted" id="pillUefi">检测中</span>
+    </div>
+    <p class="desc">自动识别非活动 UEFI 槽位（硬锁保护当前 Android 活动槽，绝不覆盖），从 <b>ayyy7128/Mu-XringO1</b> 最新 Release 下载并核验 SHA-256、魔数与回读校验。</p>
+    <div id="uefiNotice"></div>
+    <div class="mono" id="txtUefiInfo" style="margin-bottom:10px;"></div>
+    <div class="sel-row">
+      <label for="selMirror">下载通道</label>
+      <select class="mi-select" id="selMirror">
+        <option value="auto" selected>自动（优先直连，失败切国内镜像）</option>
+        <option value="ghproxy">国内加速镜像 (gh-proxy.com)</option>
+        <option value="ghfast">国内加速镜像 (ghfast.top)</option>
+        <option value="direct">仅直连 GitHub</option>
+      </select>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-ghost" id="btnCheckUefi" onclick="runCheckUefi()">检查最新版本</button>
+      <button class="btn btn-primary" id="btnUpdateUefi" onclick="runUpdateUefi()" disabled>下载并更新 UEFI</button>
+    </div>
+  </div>
+
+  <!-- 3. 同步 Android Boot 到 ESP -->
+  <div class="card">
+    <div class="card-head">
+      <h2 class="card-title">3. 同步 Android Boot 到 ESP</h2>
       <span class="pill pill-muted" id="pillBoot">检测中</span>
     </div>
     <p class="desc" id="txtBootDesc">将当前活动槽位的 Android 内核镜像原子写入 ESP:\EFI\Android\boot.img，供 UEFI 菜单直接启动 Android（自动拦截 UEFI 镜像防误覆盖）。</p>
@@ -151,13 +205,13 @@ pre.log {
     <button class="btn btn-primary" id="btnSyncBoot" onclick="runSyncBoot()">立即同步 Boot 到 ESP</button>
   </div>
 
-  <!-- 2. 提取 Windows 驱动更新所需固件 -->
+  <!-- 4. 提取 Windows 驱动更新所需固件 -->
   <div class="card">
     <div class="card-head">
-      <h2 class="card-title">2. 提取 Windows 更新固件</h2>
+      <h2 class="card-title">4. 提取 Windows 更新固件</h2>
       <span class="pill pill-muted" id="pillFw">检测中</span>
     </div>
-    <p class="desc">在 Windows 下使用「O1 驱动更新工具」发现缺少本机闭源固件时，工具会把所需固件清单写入 ESP:\O1Firmware\request.json；在此一键只读提取后重启回 Windows 即可自动完成安装。</p>
+    <p class="desc">Windows 端「O1 驱动更新工具」若检测到缺少本机闭源固件，会把清单写入 ESP:\O1Firmware\request.json；在此一键只读提取后重启回 Windows 即可自动完成安装。</p>
     <div id="fwNotice"></div>
     <div id="fwListBox"></div>
     <div class="btn-row">
@@ -178,8 +232,18 @@ pre.log {
 
 <script>
 const MOD_DIR = "/data/adb/modules/o1_esp_boot_sync";
+const OS_LABELS = {
+  win11: "Windows 11",
+  hyperos: "HyperOS",
+  linux: "Linux",
+  macos: "macOS"
+};
+
 let busy = false;
 let cbSeq = 0;
+let lastStatus = null;
+let lastUefiInspect = null;
+let lastUefiCheck = null;
 
 function appendLog(msg) {
   const el = document.getElementById("logBox");
@@ -213,9 +277,18 @@ function ksuExec(cmd) {
 
 function setBusy(v) {
   busy = v;
-  for (const id of ["btnRefresh", "btnSyncBoot", "btnExtractFw", "btnClearReq"]) {
+  for (const id of ["btnRefresh", "btnSyncBoot", "btnExtractFw", "btnClearReq", "btnCheckUefi", "btnUpdateUefi", "selMirror"]) {
     const el = document.getElementById(id);
     if (el) el.disabled = v;
+  }
+  document.querySelectorAll(".os-btn").forEach(b => { b.disabled = v; });
+  if (!v) {
+    // 恢复条件禁用状态
+    const btnUpd = document.getElementById("btnUpdateUefi");
+    if (btnUpd) btnUpd.disabled = !(lastUefiInspect && lastUefiInspect.can_update);
+    const btnExt = document.getElementById("btnExtractFw");
+    const hasReq = lastStatus && lastStatus.request && Array.isArray(lastStatus.request.items) && lastStatus.request.items.length > 0;
+    if (btnExt) btnExt.disabled = !hasReq;
   }
 }
 
@@ -229,11 +302,82 @@ function escHtml(s) {
   return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function renderStatus(st) {
+function renderDefaultOs(st) {
+  const cur = st.default_os || "win11";
+  const sup = Array.isArray(st.supported_os) && st.supported_os.length > 0
+    ? st.supported_os
+    : ["win11", "hyperos", "macos"];
+  const label = OS_LABELS[cur] || cur;
+  document.getElementById("stDefOs").textContent = label;
+  setPill("pillDefOs", "pill-info", label);
+
+  const grid = document.getElementById("osGrid");
+  grid.innerHTML = sup.map(tok => {
+    const active = tok === cur;
+    const lbl = OS_LABELS[tok] || tok;
+    return `<button class="os-btn ${active ? "active" : ""}" onclick="runSetDefault('${tok}')" ${!st.esp_found ? "disabled" : ""}>
+      <span>${escHtml(lbl)}</span>
+      ${active ? '<span class="tag">默认</span>' : ''}
+    </button>`;
+  }).join("");
+}
+
+function renderUefiPanel(ins, chk) {
+  const noticeEl = document.getElementById("uefiNotice");
+  const infoEl = document.getElementById("txtUefiInfo");
+  const btnUpd = document.getElementById("btnUpdateUefi");
+
+  if (!ins) {
+    setPill("pillUefi", "pill-muted", "未检测");
+    noticeEl.innerHTML = "";
+    infoEl.textContent = "";
+    btnUpd.disabled = true;
+    return;
+  }
+
+  const slotLine = `boot_a=${ins.slot_a_kind || "?"}  |  boot_b=${ins.slot_b_kind || "?"}`;
+  const lines = [slotLine];
+  if (ins.uefi_slot) {
+    lines.push(`已锁定 UEFI 槽: boot${ins.uefi_slot}  (SHA-256: ${(ins.uefi_sha256 || "").slice(0, 18)}…)`);
+  }
+
+  if (!ins.can_update) {
+    setPill("pillUefi", "pill-err", "安全拦截");
+    noticeEl.innerHTML = `<div class="notice notice-err">⚠ ${escHtml(ins.reason || "当前槽位不满足安全更新条件")}</div>`;
+    btnUpd.disabled = true;
+  } else if (chk && chk.ok) {
+    lines.push(`远程最新 (${chk.tag}): ${chk.asset_name} (${(chk.remote_sha256 || "").slice(0, 18)}…)`);
+    if (chk.up_to_date) {
+      setPill("pillUefi", "pill-ok", `已是最新 (${chk.tag})`);
+      noticeEl.innerHTML = `<div class="notice notice-ok">✓ boot${escHtml(ins.uefi_slot)} 与最新 Release ${escHtml(chk.tag)} 字节级一致，无需更新。</div>`;
+      btnUpd.disabled = false;
+      btnUpd.textContent = "已是最新（无需更新）";
+    } else {
+      setPill("pillUefi", "pill-warn", `发现新版 ${chk.tag}`);
+      noticeEl.innerHTML = `<div class="notice notice-warn">发现可用更新：<b>${escHtml(chk.asset_name)}</b> (${escHtml(chk.tag)})。点击下方按钮将自动备份旧 UEFI 并安全刷入 <b>boot${escHtml(ins.uefi_slot)}</b>。</div>`;
+      btnUpd.disabled = false;
+      btnUpd.textContent = `下载并更新至 ${chk.tag}`;
+    }
+  } else {
+    setPill("pillUefi", "pill-ok", `UEFI 在 boot${ins.uefi_slot}`);
+    noticeEl.innerHTML = `<div class="notice">🔒 ${escHtml(ins.reason)}</div>`;
+    btnUpd.disabled = false;
+    btnUpd.textContent = "下载并更新 UEFI";
+  }
+  infoEl.textContent = lines.join("\n");
+}
+
+function renderStatus(st, ins) {
+  lastStatus = st;
+  lastUefiInspect = ins;
+
   document.getElementById("stDevice").textContent = st.model ? `${st.model} / ${st.device || "?"}` : (st.device || "未知");
-  document.getElementById("stSlot").textContent = st.slot || "未知";
-  document.getElementById("stEsp").textContent = st.esp_found ? (st.esp_dev || "已找到") : "未找到";
+  const uSlot = ins && ins.uefi_slot ? `boot${ins.uefi_slot}` : "未检出";
+  document.getElementById("stSlot").textContent = `${st.slot ? "boot" + st.slot : "?"} / ${uSlot}`;
   setPill("pillEnv", st.esp_found ? "pill-ok" : "pill-err", st.esp_found ? "ESP 就绪" : "无 ESP");
+
+  renderDefaultOs(st);
+  renderUefiPanel(ins, lastUefiCheck);
 
   // Boot 状态
   document.getElementById("txtBootDesc").textContent = st.boot_msg || "";
@@ -275,7 +419,7 @@ function renderStatus(st) {
     const allDoneOk = done && req.items.every(it => doneMap[it.id] && doneMap[it.id].status === "OK");
     setPill("pillFw", allDoneOk ? "pill-ok" : "pill-warn", allDoneOk ? "已提取完成 ✓" : `待提取 ${req.items.length} 项`);
     noticeEl.innerHTML = allDoneOk
-      ? `<div class="notice notice-ok">✓ 全部 ${req.items.length} 项固件已提取并校验写入 ESP！现在可以重启进入 Windows，打开「O1 驱动更新工具」自动吸收并安装。</div>`
+      ? `<div class="notice notice-ok">✓ 全部 ${req.items.length} 项固件已提取并校验写入 ESP！重启进入 Windows 打开「O1 驱动更新工具」即可自动安装。</div>`
       : `<div class="notice notice-warn">来自驱动包 v${escHtml(req.pack_version || "?")}（${escHtml(req.requested_at || "")}）的请求：共 ${req.items.length} 项待提取固件。</div>`;
     let html = `<div class="fw-list">`;
     for (const it of req.items) {
@@ -310,21 +454,100 @@ async function refreshAll() {
   if (busy) return;
   setBusy(true);
   try {
-    const r = await ksuExec(`sh "${MOD_DIR}/sync_firmware.sh" status`);
-    if (r.errno !== 0) {
-      appendLog("状态检测失败: " + (r.stderr || r.stdout));
+    const [rSt, rIns] = await Promise.all([
+      ksuExec(`sh "${MOD_DIR}/sync_firmware.sh" status`),
+      ksuExec(`sh "${MOD_DIR}/update_uefi.sh" inspect`)
+    ]);
+    if (rSt.errno !== 0) {
+      appendLog("状态检测失败: " + (rSt.stderr || rSt.stdout));
       setPill("pillEnv", "pill-err", "读取失败");
       return;
     }
-    const line = r.stdout.trim().split("\n").pop();
-    const st = JSON.parse(line);
-    renderStatus(st);
-    appendLog(`状态已刷新：${st.device || "?"} (${st.slot || "?"})，Boot=${st.boot_state}，待提取固件=${st.request && st.request.items ? st.request.items.length : 0} 项`);
+    const st = JSON.parse(rSt.stdout.trim().split("\n").pop());
+    let ins = null;
+    if (rIns.stdout.trim()) {
+      try { ins = JSON.parse(rIns.stdout.trim().split("\n").pop()); } catch (_) {}
+    }
+    renderStatus(st, ins);
+    appendLog(`状态已刷新：${st.device || "?"} (Android=${st.slot || "?"}, UEFI=${ins && ins.uefi_slot ? ins.uefi_slot : "无"})，默认=${OS_LABELS[st.default_os] || st.default_os}`);
   } catch (e) {
     appendLog("异常: " + e.message);
     setPill("pillEnv", "pill-err", "不可用");
   } finally {
     setBusy(false);
+  }
+}
+
+async function runSetDefault(osTok) {
+  if (busy) return;
+  setBusy(true);
+  appendLog(`正在将 UEFI 默认启动系统切换为 ${OS_LABELS[osTok] || osTok} ...`);
+  try {
+    const r = await ksuExec(`sh "${MOD_DIR}/sync_firmware.sh" set-default "${osTok}"`);
+    if (r.stdout.trim()) appendLog(r.stdout.trim());
+    if (r.stderr.trim()) appendLog("[STDERR] " + r.stderr.trim());
+  } catch (e) {
+    appendLog("✗ 切换失败: " + e.message);
+  } finally {
+    setBusy(false);
+    await refreshAll();
+  }
+}
+
+async function runCheckUefi() {
+  if (busy) return;
+  setBusy(true);
+  const mirror = document.getElementById("selMirror").value || "auto";
+  appendLog(`正在检查 ayyy7128/Mu-XringO1 最新 Release (mirror=${mirror})...`);
+  try {
+    const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" check --mirror "${mirror}"`);
+    const line = r.stdout.trim().split("\n").pop();
+    if (line && line.startsWith("{")) {
+      lastUefiCheck = JSON.parse(line);
+      renderUefiPanel(lastUefiInspect, lastUefiCheck);
+      if (lastUefiCheck.ok) {
+        appendLog(`✓ 最新版 ${lastUefiCheck.tag}: ${lastUefiCheck.asset_name} (${lastUefiCheck.up_to_date ? "本机已是最新" : "可更新"})`);
+      } else {
+        appendLog(`✗ 检查失败: ${lastUefiCheck.reason || r.stderr}`);
+      }
+    } else {
+      appendLog("✗ 检查输出异常: " + (r.stderr || r.stdout));
+    }
+  } catch (e) {
+    appendLog("✗ 检查异常: " + e.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function runUpdateUefi() {
+  if (busy || !lastUefiInspect || !lastUefiInspect.can_update) return;
+  const mirror = document.getElementById("selMirror").value || "auto";
+  const targetSlot = lastUefiInspect.uefi_slot;
+  const msg = `确认从 ayyy7128/Mu-XringO1 最新 Release 下载并更新 UEFI？\n\n` +
+    `• 机型：${lastUefiInspect.device}\n` +
+    `• 写入目标：非活动 UEFI 槽 boot${targetSlot}\n` +
+    `• 活动 Android 槽 boot${lastUefiInspect.active_slot} 严格只读保护\n` +
+    `• 刷入前自动备份旧 UEFI，并执行 SHA-256 校验与回读核验`;
+  if (!window.confirm(msg)) return;
+
+  setBusy(true);
+  appendLog(`开始在线更新 UEFI -> boot${targetSlot} (mirror=${mirror})...`);
+  try {
+    const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" update --mirror "${mirror}"`);
+    if (r.stdout.trim()) appendLog(r.stdout.trim());
+    if (r.stderr.trim()) appendLog("[STDERR] " + r.stderr.trim());
+    if (r.errno === 0) {
+      appendLog("✓ UEFI 更新与回读校验全部通过！重启切换至 UEFI 槽即可体验新版菜单。");
+      lastUefiCheck = null;
+    } else {
+      appendLog(`✗ UEFI 更新中止 (rc=${r.errno})`);
+    }
+  } catch (e) {
+    appendLog("✗ 更新异常: " + e.message);
+  } finally {
+    setBusy(false);
+    await refreshAll();
   }
 }
 

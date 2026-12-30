@@ -862,6 +862,7 @@ O1MenuRenderToBuffer (
   IN O1_FB                  *Fb,
   IN CONST O1_MENU_CONFIG   *Cfg,
   IN UINTN                  Selected,
+  IN UINTN                  DefaultIdx,
   IN BOOLEAN                AutoActive,
   IN UINT32                 RemainSec,
   IN UINT32                 ProgressPermille,
@@ -1192,6 +1193,40 @@ O1MenuRenderToBuffer (
 
     DrawPalSpriteScaled (Fb, OsItems[Idx].Sprite, IconX, IconY, IconSz, IconSz);
 
+    /* Subtle "DEF" micro-pill badge in top-right corner of the default OS card */
+    if (Idx == DefaultIdx) {
+      CONST CHAR8  *DefTxt  = "DEF";
+      UINT32       DefQ8    = (U * 52U) / 100U;
+      INT32        DefTxtW  = MeasureTextQ8 (&mFontUi, DefQ8, DefTxt);
+      INT32        DefTxtH  = (INT32)(((UINT32)mFontUi.LineHeight * DefQ8) >> 8);
+      INT32        DefPadX  = (INT32)((8U * U) >> 8);
+      INT32        DefPadY  = (INT32)((3U * U) >> 8);
+      INT32        DefW     = DefTxtW + DefPadX * 2;
+      INT32        DefH     = DefTxtH + DefPadY * 2;
+      INT32        DefInset = (CardSz * 7) / 100;
+      INT32        DefX     = Cx + CardSz - DefW - DefInset;
+      INT32        DefY     = CardsY + DefInset;
+      INT32        DefBrd   = (INT32)((2U * U) >> 8);
+      if (DefBrd < 1) { DefBrd = 1; }
+
+      DrawRoundedPanel (
+        Fb, DefX, DefY, DefW, DefH, DefH / 2, DefBrd, 0,
+        24U, 66U, 132U,
+        16U, 44U, 92U,
+        78U, 166U, 255U,
+        FALSE
+        );
+      DrawTextQ8 (
+        Fb,
+        &mFontUi,
+        DefX + DefPadX,
+        DefY + (DefH - DefTxtH) / 2,
+        DefQ8,
+        228U, 242U, 255U,
+        DefTxt
+        );
+    }
+
     DrawTextQ8 (
       Fb,
       &mFontUi,
@@ -1333,10 +1368,11 @@ O1MenuRenderToBuffer (
   if (StatusLine != NULL) {
     FootStr = StatusLine;
   } else if (AutoActive) {
+    CONST CHAR8  *DefLabel = (DefaultIdx < OsCount) ? OsItems[DefaultIdx].Label : "Windows 11";
 #ifndef O1_MENU_HOST_TEST
-    AsciiSPrint (FootBuf, sizeof (FootBuf), "Auto-booting Windows 11 in %us", RemainSec);
+    AsciiSPrint (FootBuf, sizeof (FootBuf), "Auto-booting %a in %us", DefLabel, RemainSec);
 #else
-    snprintf (FootBuf, sizeof (FootBuf), "Auto-booting Windows 11 in %us", RemainSec);
+    snprintf (FootBuf, sizeof (FootBuf), "Auto-booting %s in %us", DefLabel, RemainSec);
 #endif
     FootStr = FootBuf;
   } else {
@@ -1346,8 +1382,12 @@ O1MenuRenderToBuffer (
   {
     INT32        FootW = MeasureTextQ8 (&mFontUi, StatusQ8, FootStr);
     INT32        FootH = (INT32)(((UINT32)mFontUi.LineHeight * StatusQ8) >> 8);
-    CONST CHAR8  *Hint = "Vol+/- Select " O1_CH_MIDDOT " Power Confirm";
+    CONST CHAR8  *Hint = "Vol+/- Select " O1_CH_MIDDOT " Power Confirm " O1_CH_MIDDOT " Vol+&Vol- Default";
     INT32        HintW = MeasureTextQ8 (&mFontMeta, HintQ8, Hint);
+    if (HintW > (W * 92) / 100) {
+      HintQ8 = (HintQ8 * (UINT32)((W * 92) / 100)) / (UINT32)HintW;
+      HintW  = MeasureTextQ8 (&mFontMeta, HintQ8, Hint);
+    }
 
     DrawTextQ8 (
       Fb, &mFontUi, (W - FootW) / 2, StatusY, StatusQ8,
@@ -1882,6 +1922,284 @@ O1ConsumeAutoTestFlag (
 }
 
 STATIC
+CONST CHAR8 *
+O1ActionToDefaultToken (
+  IN O1_MENU_ACTION  Action
+  )
+{
+  switch (Action) {
+    case O1_ACT_HYPEROS: return "hyperos";
+    case O1_ACT_LINUX:   return "linux";
+    case O1_ACT_MACOS:   return "macos";
+    case O1_ACT_WIN11:
+    default:             return "win11";
+  }
+}
+
+STATIC
+BOOLEAN
+O1AsciiTokenEqI (
+  IN CONST CHAR8  *A,
+  IN UINTN        ALen,
+  IN CONST CHAR8  *B
+  )
+{
+  UINTN  I;
+
+  for (I = 0U; I < ALen; I++) {
+    CHAR8  Ca = A[I];
+    CHAR8  Cb = B[I];
+    if (Cb == '\0') {
+      return FALSE;
+    }
+    if ((Ca >= 'A') && (Ca <= 'Z')) {
+      Ca = (CHAR8)(Ca - 'A' + 'a');
+    }
+    if (Ca != Cb) {
+      return FALSE;
+    }
+  }
+  return (B[ALen] == '\0') ? TRUE : FALSE;
+}
+
+STATIC
+BOOLEAN
+O1ParseDefaultToken (
+  IN  CONST CHAR8     *Buf,
+  IN  UINTN           Len,
+  OUT O1_MENU_ACTION  *OutAction
+  )
+{
+  UINTN  Start = 0U;
+  UINTN  End   = Len;
+
+  while ((Start < End) && ((Buf[Start] == ' ') || (Buf[Start] == '\t') || (Buf[Start] == '\r') || (Buf[Start] == '\n'))) {
+    Start++;
+  }
+  while ((End > Start) && ((Buf[End - 1U] == ' ') || (Buf[End - 1U] == '\t') || (Buf[End - 1U] == '\r') || (Buf[End - 1U] == '\n') || (Buf[End - 1U] == '\0'))) {
+    End--;
+  }
+  if (End <= Start) {
+    return FALSE;
+  }
+
+  if (O1AsciiTokenEqI (Buf + Start, End - Start, "win11") ||
+      O1AsciiTokenEqI (Buf + Start, End - Start, "windows"))
+  {
+    *OutAction = O1_ACT_WIN11;
+    return TRUE;
+  }
+  if (O1AsciiTokenEqI (Buf + Start, End - Start, "hyperos") ||
+      O1AsciiTokenEqI (Buf + Start, End - Start, "android"))
+  {
+    *OutAction = O1_ACT_HYPEROS;
+    return TRUE;
+  }
+  if (O1AsciiTokenEqI (Buf + Start, End - Start, "linux")) {
+    *OutAction = O1_ACT_LINUX;
+    return TRUE;
+  }
+  if (O1AsciiTokenEqI (Buf + Start, End - Start, "macos") ||
+      O1AsciiTokenEqI (Buf + Start, End - Start, "darwin"))
+  {
+    *OutAction = O1_ACT_MACOS;
+    return TRUE;
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+O1RootHasPath (
+  IN EFI_FILE_PROTOCOL  *Root,
+  IN CHAR16             *Path
+  )
+{
+  EFI_FILE_PROTOCOL  *F = NULL;
+  EFI_STATUS         St;
+
+  St = Root->Open (Root, &F, Path, EFI_FILE_MODE_READ, 0);
+  if (!EFI_ERROR (St) && (F != NULL)) {
+    (VOID)F->Close (F);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+STATIC
+EFI_FILE_PROTOCOL *
+O1OpenPreferredEspRoot (
+  VOID
+  )
+{
+  EFI_STATUS         Status;
+  EFI_HANDLE         *FsHandles = NULL;
+  UINTN              FsCount    = 0;
+  UINTN              Idx;
+  EFI_FILE_PROTOCOL  *BestRoot  = NULL;
+  UINTN              BestScore  = 0U;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &FsCount, &FsHandles);
+  if (EFI_ERROR (Status) || (FsHandles == NULL) || (FsCount == 0)) {
+    return NULL;
+  }
+
+  for (Idx = 0; Idx < FsCount; Idx++) {
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Sfs  = NULL;
+    EFI_FILE_PROTOCOL                *Root = NULL;
+    UINTN                            Score = 0U;
+
+    Status = gBS->HandleProtocol (FsHandles[Idx], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Sfs);
+    if (EFI_ERROR (Status) || (Sfs == NULL)) {
+      continue;
+    }
+    Status = Sfs->OpenVolume (Sfs, &Root);
+    if (EFI_ERROR (Status) || (Root == NULL)) {
+      continue;
+    }
+
+    if (O1RootHasPath (Root, L"\\EFI\\O1Boot\\default.txt")) {
+      Score = 100U;
+    } else if (O1RootHasPath (Root, L"\\EFI\\Android\\boot.img") || O1RootHasPath (Root, L"\\EFI\\Microsoft")) {
+      Score = 80U;
+    } else if (O1RootHasPath (Root, L"\\EFI\\BOOT") || O1RootHasPath (Root, L"\\EFI")) {
+      Score = 50U;
+    }
+
+    if (Score > BestScore) {
+      if (BestRoot != NULL) {
+        (VOID)BestRoot->Close (BestRoot);
+      }
+      BestRoot  = Root;
+      BestScore = Score;
+      if (BestScore >= 100U) {
+        break;
+      }
+    } else {
+      (VOID)Root->Close (Root);
+    }
+  }
+
+  FreePool (FsHandles);
+  return BestRoot;
+}
+
+STATIC
+UINTN
+O1LoadDefaultOsFromEsp (
+  IN CONST O1_OS_ITEM  *OsItems,
+  IN UINTN             OsCount
+  )
+{
+  EFI_FILE_PROTOCOL  *Root = NULL;
+  EFI_FILE_PROTOCOL  *File = NULL;
+  CHAR8              Buf[64];
+  UINTN              BufSz = sizeof (Buf) - 1U;
+  O1_MENU_ACTION     Act;
+  UINTN              Idx;
+
+  Root = O1OpenPreferredEspRoot ();
+  if (Root == NULL) {
+    return 0U;
+  }
+
+  if (!EFI_ERROR (Root->Open (Root, &File, L"\\EFI\\O1Boot\\default.txt", EFI_FILE_MODE_READ, 0)) && (File != NULL)) {
+    ZeroMem (Buf, sizeof (Buf));
+    if (!EFI_ERROR (File->Read (File, &BufSz, Buf)) && (BufSz > 0U)) {
+      if (O1ParseDefaultToken (Buf, BufSz, &Act)) {
+        for (Idx = 0U; Idx < OsCount; Idx++) {
+          if (OsItems[Idx].Action == Act) {
+            (VOID)File->Close (File);
+            (VOID)Root->Close (Root);
+            return Idx;
+          }
+        }
+      }
+    }
+    (VOID)File->Close (File);
+  }
+
+  (VOID)Root->Close (Root);
+  return 0U;
+}
+
+STATIC
+EFI_STATUS
+O1SaveDefaultOsToEsp (
+  IN O1_MENU_ACTION  Action
+  )
+{
+  EFI_FILE_PROTOCOL  *Root = NULL;
+  EFI_FILE_PROTOCOL  *Dir  = NULL;
+  EFI_FILE_PROTOCOL  *File = NULL;
+  EFI_STATUS         Status;
+  CONST CHAR8        *Tok;
+  CHAR8              OutBuf[32];
+  UINTN              OutLen;
+
+  Root = O1OpenPreferredEspRoot ();
+  if (Root == NULL) {
+    return EFI_NOT_FOUND;
+  }
+
+  Status = Root->Open (
+                   Root,
+                   &Dir,
+                   L"\\EFI",
+                   EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                   EFI_FILE_DIRECTORY
+                   );
+  if (EFI_ERROR (Status) || (Dir == NULL)) {
+    (VOID)Root->Close (Root);
+    return Status;
+  }
+  (VOID)Dir->Close (Dir);
+  Dir = NULL;
+
+  Status = Root->Open (
+                   Root,
+                   &Dir,
+                   L"\\EFI\\O1Boot",
+                   EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                   EFI_FILE_DIRECTORY
+                   );
+  if (EFI_ERROR (Status) || (Dir == NULL)) {
+    (VOID)Root->Close (Root);
+    return Status;
+  }
+
+  /* Delete existing file first so shorter tokens never leave trailing garbage bytes */
+  if (!EFI_ERROR (Dir->Open (Dir, &File, L"default.txt", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) && (File != NULL)) {
+    (VOID)File->Delete (File);
+    File = NULL;
+  }
+
+  Status = Dir->Open (
+                  Dir,
+                  &File,
+                  L"default.txt",
+                  EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                  0
+                  );
+  if (EFI_ERROR (Status) || (File == NULL)) {
+    (VOID)Dir->Close (Dir);
+    (VOID)Root->Close (Root);
+    return Status;
+  }
+
+  Tok    = O1ActionToDefaultToken (Action);
+  OutLen = (UINTN)AsciiSPrint (OutBuf, sizeof (OutBuf), "%a\n", Tok);
+  Status = File->Write (File, &OutLen, OutBuf);
+  (VOID)File->Flush (File);
+  (VOID)File->Close (File);
+  (VOID)Dir->Flush (Dir);
+  (VOID)Dir->Close (Dir);
+  (VOID)Root->Flush (Root);
+  (VOID)Root->Close (Root);
+  return Status;
+}
+
+STATIC
 O1_MENU_ACTION
 ActionForIndex (
   IN CONST O1_OS_ITEM  *OsItems,
@@ -1898,6 +2216,72 @@ ActionForIndex (
   return O1_ACT_POWEROFF;
 }
 
+/*
+ * Launches the selected OS/utility action.
+ * Returns TRUE when caller should exit menu to continue BDS Windows 11 boot;
+ * returns FALSE if an FV application returned (e.g. failed/exited) and menu should stay open.
+ */
+STATIC
+BOOLEAN
+O1ExecuteMenuAction (
+  IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop,
+  IN O1_FB                         *Fb,
+  IN CONST O1_MENU_CONFIG          *Cfg,
+  IN UINTN                         Selected,
+  IN UINTN                         DefaultIdx,
+  IN O1_MENU_ACTION                Act
+  )
+{
+  if (Act == O1_ACT_WIN11) {
+    O1MenuRenderToBuffer (Fb, Cfg, Selected, DefaultIdx, FALSE, 0U, 0U, "Booting Windows 11 ARM64...");
+    BlitFullFrame (Gop, Fb);
+    gBS->Stall (150000);
+    FreePool (Fb->Buf);
+    FillBlackScreen (Gop);
+    (VOID)DisplayBootGraphic (BG_SYSTEM_LOGO);
+    return TRUE;
+  } else if (Act == O1_ACT_HYPEROS) {
+    O1MenuRenderToBuffer (Fb, Cfg, Selected, DefaultIdx, FALSE, 0U, 0U, "Loading Android HyperOS...");
+    BlitFullFrame (Gop, Fb);
+    gBS->Stall (120000);
+    *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = 0ULL;
+    (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);
+    return FALSE;
+  } else if (Act == O1_ACT_LINUX) {
+    O1MenuRenderToBuffer (Fb, Cfg, Selected, DefaultIdx, FALSE, 0U, 0U, "Loading Linux...");
+    BlitFullFrame (Gop, Fb);
+    gBS->Stall (120000);
+    (VOID)LaunchFvApplication (&gO1LinuxBootFileGuid);
+    return FALSE;
+  } else if (Act == O1_ACT_MACOS) {
+    O1MenuRenderToBuffer (Fb, Cfg, Selected, DefaultIdx, FALSE, 0U, 0U, "Loading macOS (UniXNU)...");
+    BlitFullFrame (Gop, Fb);
+    FeedWatchdog ();
+    gBS->Stall (120000);
+    *(volatile UINT64 *)(UINTN)O1_SKIP_WIN_EBS_ADDR = O1_SKIP_WIN_MACOS_MAG;
+    EfiBootManagerConnectAll ();
+    FeedWatchdog ();
+    (VOID)LaunchFvApplication (&gUniXNUAppFileGuid);
+    *(volatile UINT64 *)(UINTN)O1_SKIP_WIN_EBS_ADDR = 0ULL;
+    return FALSE;
+  } else if (Act == O1_ACT_RECOVERY) {
+    O1MenuRenderToBuffer (Fb, Cfg, Selected, DefaultIdx, FALSE, 0U, 0U, "Loading Android Recovery...");
+    BlitFullFrame (Gop, Fb);
+    gBS->Stall (120000);
+    *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = O1_ANDROID_MODE_REC;
+    (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);
+    return FALSE;
+  } else if (Act == O1_ACT_POWEROFF) {
+    O1MenuRenderToBuffer (Fb, Cfg, Selected, DefaultIdx, FALSE, 0U, 0U, "Shutting down...");
+    BlitFullFrame (Gop, Fb);
+    gBS->Stall (250000);
+    FreePool (Fb->Buf);
+    gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+    CpuDeadLoop ();
+  }
+  return FALSE;
+}
+
 STATIC
 VOID
 RunO1MultiBootMenu (
@@ -1912,12 +2296,15 @@ RunO1MultiBootMenu (
   O1_FB                         Fb;
   UINTN                         OsCount;
   UINTN                         TotalItems;
+  UINTN                         DefaultIdx   = 0U;
   UINTN                         Selected     = 0U;
   BOOLEAN                       AutoActive   = TRUE;
   UINTN                         RemainTicks  = MENU_TOTAL_TICKS;
   UINTN                         LastShownSec = MENU_AUTO_SECONDS;
   BOOLEAN                       NeedRedraw   = TRUE;
   UINTN                         AutoAction;
+  CHAR8                         NoticeBuf[96];
+  CONST CHAR8                   *NoticePtr   = NULL;
 
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
   if (EFI_ERROR (Status) || (Gop == NULL)) {
@@ -1943,8 +2330,11 @@ RunO1MultiBootMenu (
   while (PollAnyKeyStroke (&Key)) {
   }
 
-  /* Check optional one-shot unattended test flags on ESP (\EFI\O1AutoTest\) */
+  /* Check optional one-shot unattended test flags on ESP (\EFI\O1AutoTest\) and load persisted default OS */
   AutoAction = O1ConsumeAutoTestFlag ();
+  DefaultIdx = O1LoadDefaultOsFromEsp (OsItems, OsCount);
+  Selected   = DefaultIdx;
+
   if ((AutoAction == 1U) || (AutoAction == 2U)) {
     BOOLEAN  Canceled = FALSE;
     UINTN    Tick;
@@ -1953,6 +2343,7 @@ RunO1MultiBootMenu (
       &Fb,
       &Cfg,
       (AutoAction == 1U) ? 0U : 1U,
+      DefaultIdx,
       FALSE,
       0U,
       0U,
@@ -1997,7 +2388,7 @@ RunO1MultiBootMenu (
       if (Sec == 0U) {
         Sec = 1U;
       }
-      O1MenuRenderToBuffer (&Fb, &Cfg, Selected, AutoActive, Sec, Pct, NULL);
+      O1MenuRenderToBuffer (&Fb, &Cfg, Selected, DefaultIdx, AutoActive, Sec, Pct, NoticePtr);
       BlitFullFrame (Gop, &Fb);
       LastShownSec = Sec;
       NeedRedraw   = FALSE;
@@ -2008,6 +2399,7 @@ RunO1MultiBootMenu (
           (Key.UnicodeChar == L'k') || (Key.UnicodeChar == L'w') || (Key.UnicodeChar == L'a'))
       {
         AutoActive = FALSE;
+        NoticePtr  = NULL;
         Selected   = (Selected == 0U) ? (TotalItems - 1U) : (Selected - 1U);
         NeedRedraw = TRUE;
         continue;
@@ -2016,73 +2408,43 @@ RunO1MultiBootMenu (
           (Key.UnicodeChar == L'j') || (Key.UnicodeChar == L's') || (Key.UnicodeChar == L'd'))
       {
         AutoActive = FALSE;
+        NoticePtr  = NULL;
         Selected   = (Selected + 1U) % TotalItems;
+        NeedRedraw = TRUE;
+        continue;
+      }
+      if ((Key.ScanCode == SCAN_F2) || (Key.UnicodeChar == L'f') || (Key.UnicodeChar == L'F')) {
+        AutoActive = FALSE;
+        if (Selected < OsCount) {
+          EFI_STATUS  SaveSt = O1SaveDefaultOsToEsp (OsItems[Selected].Action);
+          if (!EFI_ERROR (SaveSt)) {
+            DefaultIdx = Selected;
+            AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Default OS saved: %a", OsItems[Selected].Label);
+          } else {
+            AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Save default failed (ESP not found)");
+          }
+          NoticePtr = NoticeBuf;
+        } else {
+          NoticePtr = "Select an OS card to set as default";
+        }
         NeedRedraw = TRUE;
         continue;
       }
       if ((Key.UnicodeChar >= L'1') && (Key.UnicodeChar <= (CHAR16)(L'0' + TotalItems))) {
         Selected        = (UINTN)(Key.UnicodeChar - L'1');
         AutoActive      = FALSE;
+        NoticePtr       = NULL;
         Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
       }
       if ((Key.UnicodeChar == CHAR_CARRIAGE_RETURN) || (Key.UnicodeChar == CHAR_LINEFEED) || (Key.UnicodeChar == L' ')) {
         O1_MENU_ACTION  Act = ActionForIndex (OsItems, OsCount, Selected);
-
-        if (Act == O1_ACT_WIN11) {
-          O1MenuRenderToBuffer (&Fb, &Cfg, Selected, FALSE, 0U, 0U, "Booting Windows 11 ARM64...");
-          BlitFullFrame (Gop, &Fb);
-          gBS->Stall (150000);
-          FreePool (Fb.Buf);
-          FillBlackScreen (Gop);
-          (VOID)DisplayBootGraphic (BG_SYSTEM_LOGO);
+        NoticePtr = NULL;
+        if (O1ExecuteMenuAction (Gop, &Fb, &Cfg, Selected, DefaultIdx, Act)) {
           return;
-        } else if (Act == O1_ACT_HYPEROS) {
-          O1MenuRenderToBuffer (&Fb, &Cfg, Selected, FALSE, 0U, 0U, "Loading Android HyperOS...");
-          BlitFullFrame (Gop, &Fb);
-          gBS->Stall (120000);
-          *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = 0ULL;
-          (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);
-          AutoActive = FALSE;
-          NeedRedraw = TRUE;
-          continue;
-        } else if (Act == O1_ACT_LINUX) {
-          O1MenuRenderToBuffer (&Fb, &Cfg, Selected, FALSE, 0U, 0U, "Loading Linux...");
-          BlitFullFrame (Gop, &Fb);
-          gBS->Stall (120000);
-          (VOID)LaunchFvApplication (&gO1LinuxBootFileGuid);
-          AutoActive = FALSE;
-          NeedRedraw = TRUE;
-          continue;
-        } else if (Act == O1_ACT_MACOS) {
-          O1MenuRenderToBuffer (&Fb, &Cfg, Selected, FALSE, 0U, 0U, "Loading macOS (UniXNU)...");
-          BlitFullFrame (Gop, &Fb);
-          FeedWatchdog ();
-          gBS->Stall (120000);
-          *(volatile UINT64 *)(UINTN)O1_SKIP_WIN_EBS_ADDR = O1_SKIP_WIN_MACOS_MAG;
-          EfiBootManagerConnectAll ();
-          FeedWatchdog ();
-          (VOID)LaunchFvApplication (&gUniXNUAppFileGuid);
-          *(volatile UINT64 *)(UINTN)O1_SKIP_WIN_EBS_ADDR = 0ULL;
-          AutoActive = FALSE;
-          NeedRedraw = TRUE;
-          continue;
-        } else if (Act == O1_ACT_RECOVERY) {
-          O1MenuRenderToBuffer (&Fb, &Cfg, Selected, FALSE, 0U, 0U, "Loading Android Recovery...");
-          BlitFullFrame (Gop, &Fb);
-          gBS->Stall (120000);
-          *(volatile UINT64 *)(UINTN)O1_ANDROID_MODE_ADDR = O1_ANDROID_MODE_REC;
-          (VOID)LaunchFvApplication (&gO1AndroidBootFileGuid);
-          AutoActive = FALSE;
-          NeedRedraw = TRUE;
-          continue;
-        } else if (Act == O1_ACT_POWEROFF) {
-          O1MenuRenderToBuffer (&Fb, &Cfg, Selected, FALSE, 0U, 0U, "Shutting down...");
-          BlitFullFrame (Gop, &Fb);
-          gBS->Stall (250000);
-          FreePool (Fb.Buf);
-          gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
-          CpuDeadLoop ();
         }
+        AutoActive = FALSE;
+        NeedRedraw = TRUE;
+        continue;
       }
     }
 
@@ -2096,14 +2458,14 @@ RunO1MultiBootMenu (
           NeedRedraw = TRUE;
         }
       } else {
-        /* Countdown expired -> default boot Windows 11 */
-        O1MenuRenderToBuffer (&Fb, &Cfg, 0U, FALSE, 0U, 0U, "Booting Windows 11 ARM64...");
-        BlitFullFrame (Gop, &Fb);
-        gBS->Stall (120000);
-        FreePool (Fb.Buf);
-        FillBlackScreen (Gop);
-        (VOID)DisplayBootGraphic (BG_SYSTEM_LOGO);
-        return;
+        /* Countdown expired -> boot configured default OS */
+        UINTN           TargetIdx = (DefaultIdx < OsCount) ? DefaultIdx : 0U;
+        O1_MENU_ACTION  DefAct    = OsItems[TargetIdx].Action;
+        if (O1ExecuteMenuAction (Gop, &Fb, &Cfg, TargetIdx, DefaultIdx, DefAct)) {
+          return;
+        }
+        AutoActive = FALSE;
+        NeedRedraw = TRUE;
       }
     }
   }

@@ -1,0 +1,23 @@
+#!/system/bin/sh
+MODDIR="/data/adb/modules/o1_esp_boot_sync"
+if [ ! -f "$MODDIR/sync_firmware.sh" ]; then
+  echo "[O1-DEFAULT-OS][ERR] 未找到 $MODDIR/sync_firmware.sh" >&2
+  exit 1
+fi
+case "${1:-get}" in
+  get)
+    shift 2>/dev/null || true
+    exec sh "$MODDIR/sync_firmware.sh" get-default "$@"
+    ;;
+  set)
+    shift
+    exec sh "$MODDIR/sync_firmware.sh" set-default "$@"
+    ;;
+  win11|hyperos|linux|macos)
+    exec sh "$MODDIR/sync_firmware.sh" set-default "$@"
+    ;;
+  *)
+    echo "用法: o1-default-os [get | set <win11|hyperos|linux|macos>]" >&2
+    exit 1
+    ;;
+esac

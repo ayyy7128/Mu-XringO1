@@ -3,6 +3,9 @@
   #
   INF MdeModulePkg/Universal/Acpi/BootGraphicsResourceTableDxe/BootGraphicsResourceTableDxe.inf
   INF MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
+!if $(ENABLE_MACOS) == 1
+  INF DarwinBootPkg/Driver/DarwinBoot.inf
+!endif
 
   #
   # UEFI Applications
@@ -11,6 +14,9 @@
   INF PcBdsPkg/MsBootPolicy/MsBootPolicy.inf
   INF O1Pkg/Applications/O1AndroidBoot/O1AndroidBoot.inf
   INF O1Pkg/Applications/O1LinuxBoot/O1LinuxBoot.inf
+!if $(ENABLE_MACOS) == 1
+  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
+!endif
 
   #
   # RAW Files

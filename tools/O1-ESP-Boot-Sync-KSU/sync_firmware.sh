@@ -1,10 +1,12 @@
 #!/system/bin/sh
 # O1 ESP Firmware & Status Helper (pure POSIX sh, zero external dependencies)
-# 配合 Windows 端 O1DriverUpdater 使用：
-#   - status      : 输出设备、槽位、ESP Boot 同步状态与待提取固件请求 JSON（供 WebUI 读取）
+# 配合 Windows 端 O1DriverUpdater 与 UEFI 菜单使用：
+#   - status      : 输出设备、槽位、ESP Boot 同步状态、默认启动系统与待提取固件请求 JSON（供 WebUI 读取）
 #   - extract     : 读取 ESP:\O1Firmware\request.list（| 分隔），按严格白名单只读提取本机原厂固件到 ESP:\O1Firmware\files\ 并生成 SHA-256 清单
 #   - has-request : 若 ESP:\O1Firmware\request.list 存在返回 0，否则返回 1
 #   - clear       : 清理 ESP:\O1Firmware\request.{json,list}
+#   - get-default : 读取 ESP:\EFI\O1Boot\default.txt 当前默认系统
+#   - set-default : 将默认系统 (win11|hyperos|linux|macos) 原子写入 ESP:\EFI\O1Boot\default.txt 并回读校验
 
 set -u
 
@@ -13,6 +15,8 @@ CMD="${1:-status}"
 
 CUSTOM_ESP=""
 CUSTOM_MNT=""
+CUSTOM_DEV=""
+TARGET_OS=""
 MNT_DIR="/data/local/tmp/o1_esp_fw_mnt"
 MOUNTED_BY_US=0
 
@@ -38,13 +42,21 @@ while [ $# -gt 0 ]; do
       shift
       CUSTOM_MNT="${1:-}"
       ;;
+    --device|-d)
+      shift
+      CUSTOM_DEV="${1:-}"
+      ;;
     -h|--help)
-      echo "用法: $0 [status|extract|has-request|clear] [--esp /dev/block/...] [--mnt /path]"
+      echo "用法: $0 [status|extract|has-request|clear|get-default|set-default <os>] [--esp /dev/block/...] [--mnt /path]"
       exit 0
       ;;
     *)
-      err "未知参数: $1"
-      exit 1
+      if [ "$CMD" = "set-default" ] && [ -z "$TARGET_OS" ]; then
+        TARGET_OS="$1"
+      else
+        err "未知参数: $1"
+        exit 1
+      fi
       ;;
   esac
   shift
@@ -165,8 +177,62 @@ read_le32_file() {
   od -An -t u4 -j "$2" -N 4 "$1" 2>/dev/null | tr -d ' \n'
 }
 
+get_device_code_fw() {
+  if [ -n "$CUSTOM_DEV" ]; then
+    echo "$CUSTOM_DEV"
+  else
+    getprop ro.product.device 2>/dev/null | tr -d '\r\n '
+  fi
+}
+
+normalize_default_os() {
+  RAW="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')"
+  case "$RAW" in
+    win11|windows) echo "win11" ;;
+    hyperos|android) echo "hyperos" ;;
+    linux) echo "linux" ;;
+    macos|darwin) echo "macos" ;;
+    *) echo "" ;;
+  esac
+}
+
+is_os_supported_for_device() {
+  OS_TOK="$1"
+  DEV="$2"
+  case "$OS_TOK" in
+    win11|hyperos|macos) return 0 ;;
+    linux)
+      [ "$DEV" = "jinghu" ] && return 0
+      return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+supported_os_json() {
+  case "$1" in
+    jinghu) echo '["win11","hyperos","linux","macos"]' ;;
+    *)      echo '["win11","hyperos","macos"]' ;;
+  esac
+}
+
+read_default_os_from_mnt() {
+  CFG="${MNT_DIR}/EFI/O1Boot/default.txt"
+  DEV="$1"
+  DEFAULT_OS="win11"
+  DEFAULT_OS_CUSTOM=0
+  if [ -f "$CFG" ]; then
+    RAW_TOK="$(head -n 1 "$CFG" 2>/dev/null || true)"
+    NORM="$(normalize_default_os "$RAW_TOK")"
+    if [ -n "$NORM" ] && is_os_supported_for_device "$NORM" "$DEV"; then
+      DEFAULT_OS="$NORM"
+      DEFAULT_OS_CUSTOM=1
+    fi
+  fi
+}
+
 cmd_status() {
-  DEV_CODE="$(getprop ro.product.device 2>/dev/null | tr -d '\r\n')"
+  DEV_CODE="$(get_device_code_fw)"
   DEV_MODEL="$(getprop ro.product.model 2>/dev/null | tr -d '\r\n')"
   SLOT="$(get_active_slot)"
   ESP_FOUND=0
@@ -176,6 +242,9 @@ cmd_status() {
   ESP_BOOT_SHA=""
   ACTIVE_BOOT_SHA=""
   ACTIVE_IS_ANDROID=0
+  DEFAULT_OS="win11"
+  DEFAULT_OS_CUSTOM=0
+  SUP_OS_JSON="$(supported_os_json "$DEV_CODE")"
 
   if [ -n "$CUSTOM_MNT" ]; then
     ESP_FOUND=1
@@ -239,12 +308,13 @@ cmd_status() {
       DONE_JSON="$(cat "${MNT_DIR}/O1Firmware/done.json" 2>/dev/null || echo null)"
       [ -z "$DONE_JSON" ] && DONE_JSON="null"
     fi
+    read_default_os_from_mnt "$DEV_CODE"
   else
     BOOT_STATE="no_esp"
     BOOT_MSG="未检测到可挂载的 ESP 分区"
   fi
 
-  printf '{"device":"%s","model":"%s","slot":"%s","esp_found":%s,"esp_dev":"%s","boot_state":"%s","boot_msg":"%s","active_is_android":%s,"active_boot_sha256":"%s","esp_boot_sha256":"%s","request":%s,"done":%s}\n' \
+  printf '{"device":"%s","model":"%s","slot":"%s","esp_found":%s,"esp_dev":"%s","boot_state":"%s","boot_msg":"%s","active_is_android":%s,"active_boot_sha256":"%s","esp_boot_sha256":"%s","default_os":"%s","default_os_custom":%s,"supported_os":%s,"request":%s,"done":%s}\n' \
     "$(json_esc "$DEV_CODE")" \
     "$(json_esc "$DEV_MODEL")" \
     "$(json_esc "$SLOT")" \
@@ -255,8 +325,53 @@ cmd_status() {
     "$([ "$ACTIVE_IS_ANDROID" -eq 1 ] && echo true || echo false)" \
     "$(json_esc "$ACTIVE_BOOT_SHA")" \
     "$(json_esc "$ESP_BOOT_SHA")" \
+    "$(json_esc "$DEFAULT_OS")" \
+    "$([ "$DEFAULT_OS_CUSTOM" -eq 1 ] && echo true || echo false)" \
+    "$SUP_OS_JSON" \
     "$REQ_JSON" \
     "$DONE_JSON"
+}
+
+cmd_get_default() {
+  DEV_CODE="$(get_device_code_fw)"
+  if ! mount_esp ro; then
+    err "无法挂载 ESP 分区"
+    exit 1
+  fi
+  read_default_os_from_mnt "$DEV_CODE"
+  echo "$DEFAULT_OS"
+  exit 0
+}
+
+cmd_set_default() {
+  DEV_CODE="$(get_device_code_fw)"
+  NORM="$(normalize_default_os "$TARGET_OS")"
+  if [ -z "$NORM" ]; then
+    err "无效默认系统: '${TARGET_OS}'（支持: win11 / hyperos / linux / macos）"
+    exit 1
+  fi
+  if ! is_os_supported_for_device "$NORM" "$DEV_CODE"; then
+    err "当前机型 '${DEV_CODE:-unknown}' 不支持将 '${NORM}' 设为默认启动系统。"
+    exit 1
+  fi
+  if ! mount_esp rw; then
+    err "无法读写挂载 ESP 分区"
+    exit 1
+  fi
+  CFG_DIR="${MNT_DIR}/EFI/O1Boot"
+  CFG_TMP="${CFG_DIR}/.default.txt.tmp"
+  CFG_FILE="${CFG_DIR}/default.txt"
+  mkdir -p "$CFG_DIR" || { err "创建目录失败: $CFG_DIR"; exit 1; }
+  printf '%s\n' "$NORM" > "$CFG_TMP" || { rm -f "$CFG_TMP"; err "写入失败: $CFG_TMP"; exit 1; }
+  mv -f "$CFG_TMP" "$CFG_FILE" || { rm -f "$CFG_TMP"; err "替换失败: $CFG_FILE"; exit 1; }
+  sync
+  RB="$(head -n 1 "$CFG_FILE" 2>/dev/null | tr -d ' \t\r\n')"
+  if [ "$RB" != "$NORM" ]; then
+    err "回读校验失败：期望 '${NORM}' 实际 '${RB}'"
+    exit 1
+  fi
+  log "✓ 已将 UEFI 默认启动系统设为: ${NORM} (ESP:\\EFI\\O1Boot\\default.txt)"
+  exit 0
 }
 
 cmd_has_request() {
@@ -399,9 +514,11 @@ cmd_extract() {
 }
 
 case "$CMD" in
-  status) cmd_status ;;
-  extract) cmd_extract ;;
+  status)      cmd_status ;;
+  extract)     cmd_extract ;;
   has-request) cmd_has_request ;;
-  clear) cmd_clear ;;
-  *) err "未知子命令: $CMD（支持 status / extract / has-request / clear）"; exit 1 ;;
+  clear)       cmd_clear ;;
+  get-default) cmd_get_default ;;
+  set-default) cmd_set_default ;;
+  *) err "未知子命令: $CMD（支持 status / extract / has-request / clear / get-default / set-default）"; exit 1 ;;
 esac

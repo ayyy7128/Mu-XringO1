@@ -53,6 +53,7 @@
 
 #define POLL_PERIOD_100NS             200000ULL /* 20 ms */
 #define DEBOUNCE_TICKS                2U        /* 40 ms stable press */
+#define VOL_SINGLE_LATCH_TICKS        4U        /* 80 ms hold before single-vol press fires (allows Vol++Vol- chord) */
 #define REPEAT_DELAY_TICKS            30U       /* 600 ms hold before repeat */
 #define REPEAT_RATE_TICKS             10U       /* 200 ms repeat interval */
 
@@ -94,6 +95,8 @@ STATIC BOOLEAN           mSpmiReady;
 STATIC UINT8             mKeyHoldTicks[3];
 STATIC BOOLEAN           mKeyLatchDown[3];
 STATIC BOOLEAN           mKeyIgnoreUntilRelease[3];
+STATIC UINT8             mVolComboTicks;
+STATIC BOOLEAN           mVolComboLatched;
 
 // QEMU PL011 ANSI escape decoder state: 0 = idle, 1 = saw ESC, 2 = saw ESC '['
 STATIC UINT8             mEscState;
@@ -227,10 +230,39 @@ PollPmicKeys (
   // Stage-2A proved idle PCTRL_STATUS3 = 0x39 (bits 3..5 HIGH when released, LOW when pressed).
   Pressed = (UINT8)((~Raw) & KEY_BITS_ALL);
 
+  // Detect simultaneous VolUp + VolDown chord -> SCAN_F2 (Set Default OS in multi-boot menu).
+  if ((Pressed & (KEY_BIT_VOL_UP | KEY_BIT_VOL_DOWN)) == (KEY_BIT_VOL_UP | KEY_BIT_VOL_DOWN)) {
+    mKeyIgnoreUntilRelease[0] = TRUE;
+    mKeyIgnoreUntilRelease[1] = TRUE;
+    mKeyHoldTicks[0]          = 0;
+    mKeyHoldTicks[1]          = 0;
+    mKeyLatchDown[0]          = FALSE;
+    mKeyLatchDown[1]          = FALSE;
+    if (mVolComboTicks < 255U) {
+      mVolComboTicks++;
+    }
+    if (!mVolComboLatched && (mVolComboTicks >= DEBOUNCE_TICKS)) {
+      mVolComboLatched = TRUE;
+      EnqueueKey (SCAN_F2, 0, "VolUp+VolDown");
+    }
+  } else {
+    if ((Pressed & (KEY_BIT_VOL_UP | KEY_BIT_VOL_DOWN)) == 0) {
+      mVolComboTicks   = 0;
+      mVolComboLatched = FALSE;
+    } else {
+      mVolComboTicks = 0;
+    }
+  }
+
   for (Idx = 0; Idx < 3; Idx++) {
     BOOLEAN  Down = ((Pressed & Masks[Idx]) != 0);
 
     if (!Down) {
+      // Quick single tap on VolUp/VolDown (< 80 ms, >= 40 ms): fire on release so taps stay snappy
+      // while still giving an 80 ms window for VolUp+VolDown simultaneous chord without cursor jump.
+      if ((Idx < 2) && !mKeyIgnoreUntilRelease[Idx] && !mKeyLatchDown[Idx] && (mKeyHoldTicks[Idx] >= DEBOUNCE_TICKS)) {
+        EnqueueKey (Scans[Idx], Chars[Idx], Names[Idx]);
+      }
       mKeyHoldTicks[Idx]          = 0;
       mKeyLatchDown[Idx]          = FALSE;
       mKeyIgnoreUntilRelease[Idx] = FALSE;
@@ -245,7 +277,7 @@ PollPmicKeys (
       mKeyHoldTicks[Idx]++;
     }
 
-    if (!mKeyLatchDown[Idx] && (mKeyHoldTicks[Idx] >= DEBOUNCE_TICKS)) {
+    if (!mKeyLatchDown[Idx] && (mKeyHoldTicks[Idx] >= ((Idx < 2) ? VOL_SINGLE_LATCH_TICKS : DEBOUNCE_TICKS))) {
       mKeyLatchDown[Idx] = TRUE;
       EnqueueKey (Scans[Idx], Chars[Idx], Names[Idx]);
     } else if (mKeyLatchDown[Idx] && (Idx < 2) && (mKeyHoldTicks[Idx] >= REPEAT_DELAY_TICKS)) {
