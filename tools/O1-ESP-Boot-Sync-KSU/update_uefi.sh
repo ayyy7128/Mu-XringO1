@@ -22,10 +22,12 @@ REPO="ayyy7128/Mu-XringO1"
 MIRROR_MODE="auto"
 LOCAL_FILE=""
 MOCK_DIR=""
+NO_REBOOT=0
 TMP_DIR="/data/local/tmp/o1_uefi_upd_$$"
 JOB_DIR="/data/local/tmp/o1_uefi_job"
 BACKUP_DIR="/data/adb/o1_uefi_backup"
 SELF_SCRIPT="$0"
+MOD_DIR_REAL="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "/data/adb/modules/o1_esp_boot_sync")"
 
 log() { echo "[O1-UEFI-UPD] $*"; }
 err() { echo "[O1-UEFI-UPD][ERR] $*" >&2; }
@@ -53,6 +55,9 @@ while [ $# -gt 0 ]; do
       shift
       MOCK_DIR="${1:-}"
       ;;
+    --no-reboot)
+      NO_REBOOT=1
+      ;;
     -h|--help)
       usage
       exit 0
@@ -70,7 +75,24 @@ if [ -n "$MOCK_DIR" ]; then
   TMP_DIR="${MOCK_DIR}/tmp_upd_$$"
   JOB_DIR="${MOCK_DIR}/job"
   BACKUP_DIR="${MOCK_DIR}/backup"
+  [ -d "${MOCK_DIR}/mod" ] && MOD_DIR_REAL="${MOCK_DIR}/mod"
 fi
+
+read_mod_meta() {
+  MOD_VER="unknown"
+  MOD_CODE="0"
+  MOD_ZIP_SHA=""
+  PROP="${MOD_DIR_REAL}/module.prop"
+  if [ -f "$PROP" ]; then
+    MOD_VER="$(sed -n 's/^version=//p' "$PROP" | head -n 1 | tr -d '\r\n')"
+    MOD_CODE="$(sed -n 's/^versionCode=//p' "$PROP" | head -n 1 | tr -d '\r\n')"
+  fi
+  if [ -f "${MOD_DIR_REAL}/.zip_sha256" ]; then
+    MOD_ZIP_SHA="$(head -n 1 "${MOD_DIR_REAL}/.zip_sha256" 2>/dev/null | tr -d ' \r\n' | tr 'A-Z' 'a-z')"
+  fi
+  [ -z "$MOD_VER" ] && MOD_VER="unknown"
+  [ -z "$MOD_CODE" ] && MOD_CODE="0"
+}
 
 json_esc() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' | tr -d '\r\n'
@@ -482,7 +504,8 @@ fetch_latest_release_meta() {
 
 cmd_inspect() {
   inspect_slots || true
-  printf '{"device":"%s","active_slot":"%s","other_slot":"%s","slot_a_kind":"%s","slot_b_kind":"%s","uefi_slot":"%s","uefi_dev":"%s","uefi_part_bytes":%s,"uefi_eff_bytes":%s,"uefi_sha256":"%s","uefi_sha256_sig":"%s","can_update":%s,"reason":"%s"}\n' \
+  read_mod_meta
+  printf '{"device":"%s","active_slot":"%s","other_slot":"%s","slot_a_kind":"%s","slot_b_kind":"%s","uefi_slot":"%s","uefi_dev":"%s","uefi_part_bytes":%s,"uefi_eff_bytes":%s,"uefi_sha256":"%s","uefi_sha256_sig":"%s","can_update":%s,"reason":"%s","mod_version":"%s","mod_version_code":%s,"mod_zip_sha256":"%s"}\n' \
     "$(json_esc "$DEV_CODE")" \
     "$(json_esc "$ACTIVE_SLOT")" \
     "$(json_esc "$OTHER_SLOT")" \
@@ -495,7 +518,10 @@ cmd_inspect() {
     "$(json_esc "$UEFI_SHA_NOSIG")" \
     "$(json_esc "$UEFI_SHA_WITHSIG")" \
     "$([ "$CAN_UPDATE" -eq 1 ] && echo true || echo false)" \
-    "$(json_esc "$REASON")"
+    "$(json_esc "$REASON")" \
+    "$(json_esc "$MOD_VER")" \
+    "${MOD_CODE:-0}" \
+    "$(json_esc "$MOD_ZIP_SHA")"
 }
 
 cmd_check() {
@@ -654,6 +680,261 @@ cmd_update() {
   exit 0
 }
 
+# 解析 Android `service call` Parcel 返回的前两个 32-bit 十六进制字：
+#   word0 == 00000000 表示 binder 状态 OK，word1 为返回值（0 或 1）
+parse_aidl_u32() {
+  RAW="$1"
+  W0="$(printf '%s' "$RAW" | sed -n 's/.*Parcel([[:space:]]*\([0-9a-fA-F]\{8\}\)[[:space:]]*\([0-9a-fA-F]\{8\}\).*/\1/p' | head -n 1)"
+  W1="$(printf '%s' "$RAW" | sed -n 's/.*Parcel([[:space:]]*\([0-9a-fA-F]\{8\}\)[[:space:]]*\([0-9a-fA-F]\{8\}\).*/\2/p' | head -n 1)"
+  if [ "$W0" != "00000000" ] || [ -z "$W1" ]; then
+    return 1
+  fi
+  printf '%d\n' "$((0x${W1}))"
+  return 0
+}
+
+parse_aidl_ok() {
+  RAW="$1"
+  W0="$(printf '%s' "$RAW" | sed -n 's/.*Parcel([[:space:]]*\([0-9a-fA-F]\{8\}\).*/\1/p' | head -n 1)"
+  [ "$W0" = "00000000" ]
+}
+
+# 一键切槽并重启进入 UEFI（通过小米原厂 AIDL IBootControl/default）
+cmd_switch_uefi() {
+  if ! inspect_slots; then
+    err "$REASON"
+    exit 20
+  fi
+
+  case "$UEFI_SLOT" in
+    _a) TARGET_IDX=0; CUR_IDX=1 ;;
+    _b) TARGET_IDX=1; CUR_IDX=0 ;;
+    *)  err "无效目标 UEFI 槽位: ${UEFI_SLOT}"; exit 21 ;;
+  esac
+
+  log "安全门禁通过：当前 Android=boot${ACTIVE_SLOT}(slot ${CUR_IDX})，目标 UEFI=boot${UEFI_SLOT}(slot ${TARGET_IDX})"
+
+  if [ -n "$MOCK_DIR" ]; then
+    printf '%d\n' "$TARGET_IDX" > "${MOCK_DIR}/active_slot_idx"
+    log "✓ [MOCK] 已切换活动槽至 slot ${TARGET_IDX} (boot${UEFI_SLOT})"
+    [ "$NO_REBOOT" -eq 1 ] && log "已指定 --no-reboot，跳过重启。" || log "[MOCK] 已请求重启进入 UEFI。"
+    exit 0
+  fi
+
+  # 1. 验证原厂 AIDL BootControl 服务在线并能读取当前槽
+  SVC="android.hardware.boot.IBootControl/default"
+  CUR_OUT="$(service call "$SVC" 1 2>&1 || true)"
+  if ! CUR_VAL="$(parse_aidl_u32 "$CUR_OUT")"; then
+    err "调用原厂 AIDL IBootControl.getActiveBootSlot 失败: ${CUR_OUT}"
+    exit 22
+  fi
+  log "原厂 AIDL BootControl 就绪：当前活动启动槽 = slot ${CUR_VAL}"
+
+  # 2. 调用原厂 AIDL setActiveBootSlot(TARGET_IDX) (tx=9)
+  SET_OUT="$(service call "$SVC" 9 i32 "$TARGET_IDX" 2>&1 || true)"
+  if ! parse_aidl_ok "$SET_OUT"; then
+    err "调用原厂 AIDL IBootControl.setActiveBootSlot(${TARGET_IDX}) 失败: ${SET_OUT}"
+    exit 23
+  fi
+
+  # 3. 立即回读验证 getActiveBootSlot() == TARGET_IDX
+  CHK_OUT="$(service call "$SVC" 1 2>&1 || true)"
+  if ! CHK_VAL="$(parse_aidl_u32 "$CHK_OUT")" || [ "$CHK_VAL" -ne "$TARGET_IDX" ]; then
+    err "切槽回读校验失败！期望 slot=${TARGET_IDX}，实际=${CHK_VAL:-?} (${CHK_OUT})"
+    exit 24
+  fi
+
+  sync
+  log "✓ 已通过原厂 BootControl HAL 将下次启动槽切换为 boot${UEFI_SLOT} (slot ${TARGET_IDX}) 并回读确认！"
+  if [ "$NO_REBOOT" -eq 1 ]; then
+    log "已指定 --no-reboot，请稍后手动重启进入 UEFI。"
+    exit 0
+  fi
+
+  log "正在触发安全重启进入 UEFI..."
+  # 延迟 1 秒后台重启，确保 WebUI 完整收到返回日志后再断电重启
+  (
+    sleep 1
+    sync
+    svc power reboot 2>/dev/null || reboot 2>/dev/null || true
+  ) </dev/null >/dev/null 2>&1 &
+  exit 0
+}
+
+# 提取 KSU 模块最新版本元数据：填充 MOD_REL_TAG, MOD_REL_SHA, MOD_REL_URL, MOD_REL_VER, MOD_REL_CODE, MOD_REL_MIRROR
+fetch_latest_module_meta() {
+  mkdir -p "$TMP_DIR"
+  MOD_REL_TAG=""
+  MOD_REL_SHA=""
+  MOD_REL_URL=""
+  MOD_REL_VER=""
+  MOD_REL_CODE="0"
+  MOD_REL_MIRROR=""
+
+  if [ -n "$MOCK_DIR" ] && [ -f "${MOCK_DIR}/release/SHA256SUMS.txt" ]; then
+    MOD_REL_TAG="$(cat "${MOCK_DIR}/release/tag" 2>/dev/null | tr -d '\r\n' || echo 'v0.0.0-mock')"
+    MATCH="$(grep -E '  O1-ESP-Boot-Sync-KSU\.zip$' "${MOCK_DIR}/release/SHA256SUMS.txt" | head -n 1 || true)"
+    [ -z "$MATCH" ] && return 1
+    MOD_REL_SHA="$(echo "$MATCH" | awk '{print $1}' | tr 'A-Z' 'a-z')"
+    MOD_REL_URL="file://${MOCK_DIR}/release/O1-ESP-Boot-Sync-KSU.zip"
+    MOD_REL_MIRROR="MOCK"
+    if [ -f "${MOCK_DIR}/release/update.json" ]; then
+      MOD_REL_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${MOCK_DIR}/release/update.json" | head -n 1)"
+      MOD_REL_CODE="$(sed -n 's/.*"versionCode"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "${MOCK_DIR}/release/update.json" | head -n 1)"
+    fi
+    [ -z "$MOD_REL_CODE" ] && MOD_REL_CODE="0"
+    return 0
+  fi
+
+  # 拉取 Release 权威 SHA256SUMS.txt（复用镜像加速通道）
+  SUMS_FILE="${TMP_DIR}/MOD_SHA256SUMS.txt"
+  if ! download_github_asset "https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt" "$SUMS_FILE" 8; then
+    err "无法获取最新 Release 的 SHA256SUMS.txt"
+    return 1
+  fi
+  MOD_REL_MIRROR="$USED_MIRROR"
+  MATCH="$(grep -E '  O1-ESP-Boot-Sync-KSU\.zip$' "$SUMS_FILE" | head -n 1 || true)"
+  if [ -z "$MATCH" ]; then
+    err "最新 Release 中未找到 O1-ESP-Boot-Sync-KSU.zip"
+    return 1
+  fi
+  MOD_REL_SHA="$(echo "$MATCH" | awk '{print $1}' | tr 'A-Z' 'a-z')"
+  MOD_REL_URL="https://github.com/${REPO}/releases/latest/download/O1-ESP-Boot-Sync-KSU.zip"
+
+  # 附带拉取 update.json 获取友好版本号（可选，不影响更新判断）
+  UPD_JSON="${TMP_DIR}/update.json"
+  if download_github_asset "https://raw.githubusercontent.com/${REPO}/main/tools/O1-ESP-Boot-Sync-KSU/update.json" "$UPD_JSON" 6; then
+    MOD_REL_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$UPD_JSON" | head -n 1)"
+    MOD_REL_CODE="$(sed -n 's/.*"versionCode"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$UPD_JSON" | head -n 1)"
+  fi
+  [ -z "$MOD_REL_TAG" ] && MOD_REL_TAG="${MOD_REL_VER:-latest}"
+  [ -z "$MOD_REL_CODE" ] && MOD_REL_CODE="0"
+  return 0
+}
+
+cmd_check_module() {
+  read_mod_meta
+  if ! fetch_latest_module_meta; then
+    printf '{"ok":false,"local_version":"%s","local_version_code":%s,"reason":"拉取模块最新版本失败，请检查网络或切换镜像"}\n' \
+      "$(json_esc "$MOD_VER")" "${MOD_CODE:-0}"
+    exit 1
+  fi
+
+  UP_TO_DATE=0
+  if [ -n "$MOD_ZIP_SHA" ] && [ "$MOD_ZIP_SHA" = "$MOD_REL_SHA" ]; then
+    UP_TO_DATE=1
+  elif [ -z "$MOD_ZIP_SHA" ] && [ "${MOD_REL_CODE:-0}" -gt 0 ] && [ "${MOD_CODE:-0}" -ge "${MOD_REL_CODE:-0}" ]; then
+    UP_TO_DATE=1
+  fi
+
+  printf '{"ok":true,"local_version":"%s","local_version_code":%s,"local_zip_sha256":"%s","remote_version":"%s","remote_version_code":%s,"remote_sha256":"%s","up_to_date":%s,"mirror":"%s","download_url":"%s"}\n' \
+    "$(json_esc "$MOD_VER")" \
+    "${MOD_CODE:-0}" \
+    "$(json_esc "$MOD_ZIP_SHA")" \
+    "$(json_esc "${MOD_REL_VER:-latest}")" \
+    "${MOD_REL_CODE:-0}" \
+    "$(json_esc "$MOD_REL_SHA")" \
+    "$([ "$UP_TO_DATE" -eq 1 ] && echo true || echo false)" \
+    "$(json_esc "$MOD_REL_MIRROR")" \
+    "$(json_esc "$MOD_REL_URL")"
+}
+
+extract_zip_entry() {
+  ZIPP="$1"
+  ENTRY="$2"
+  for BB in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+    if [ -x "$BB" ]; then
+      "$BB" unzip -p "$ZIPP" "$ENTRY" 2>/dev/null
+      return $?
+    fi
+  done
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$ZIPP" "$ENTRY" 2>/dev/null
+    return $?
+  fi
+  if command -v busybox >/dev/null 2>&1; then
+    busybox unzip -p "$ZIPP" "$ENTRY" 2>/dev/null
+    return $?
+  fi
+  return 127
+}
+
+cmd_update_module() {
+  read_mod_meta
+  log "当前模块版本: ${MOD_VER} (code=${MOD_CODE})"
+  log "正在检查 ${REPO} 最新 KSU 模块包 (mirror=${MIRROR_MODE})..."
+  if ! fetch_latest_module_meta; then
+    exit 30
+  fi
+  log "远程模块: ${MOD_REL_VER:-latest} (sha256=${MOD_REL_SHA})"
+
+  if [ -n "$MOD_ZIP_SHA" ] && [ "$MOD_ZIP_SHA" = "$MOD_REL_SHA" ]; then
+    log "✓ 当前模块安装包已是最新，无需重复更新。"
+    exit 0
+  fi
+
+  mkdir -p "$TMP_DIR"
+  DL_ZIP="${TMP_DIR}/O1-ESP-Boot-Sync-KSU.zip"
+  if [ -n "$MOCK_DIR" ] && [ -f "${MOCK_DIR}/release/O1-ESP-Boot-Sync-KSU.zip" ]; then
+    cp -f "${MOCK_DIR}/release/O1-ESP-Boot-Sync-KSU.zip" "$DL_ZIP"
+  else
+    log "正在下载 O1-ESP-Boot-Sync-KSU.zip ..."
+    if ! download_github_asset "$MOD_REL_URL" "$DL_ZIP" 25; then
+      err "下载模块包失败: ${MOD_REL_URL}"
+      exit 31
+    fi
+    log "下载完成（通道: ${USED_MIRROR}）"
+  fi
+
+  # 校验 1：SHA-256 100% 匹配
+  DL_SHA="$(sha256sum "$DL_ZIP" 2>/dev/null | awk '{print $1}' | tr 'A-Z' 'a-z')"
+  if [ -z "$DL_SHA" ] || [ "$DL_SHA" != "$MOD_REL_SHA" ]; then
+    err "安全拦截：模块 ZIP SHA-256 校验失败！期望=${MOD_REL_SHA} 实际=${DL_SHA}"
+    exit 32
+  fi
+  log "✓ 模块包 SHA-256 校验通过"
+
+  # 校验 2：ZIP 完整性与 module.prop 身份核验
+  PROP_TXT="$(extract_zip_entry "$DL_ZIP" "module.prop" || true)"
+  NEW_ID="$(printf '%s\n' "$PROP_TXT" | sed -n 's/^id=//p' | head -n 1 | tr -d '\r\n')"
+  NEW_VER="$(printf '%s\n' "$PROP_TXT" | sed -n 's/^version=//p' | head -n 1 | tr -d '\r\n')"
+  if [ "$NEW_ID" != "o1_esp_boot_sync" ]; then
+    err "安全拦截：模块包 ID 校验失败（期望 o1_esp_boot_sync，实际 '${NEW_ID}'）！"
+    exit 33
+  fi
+  log "✓ 模块身份校验通过: ${NEW_ID} (${NEW_VER:-?})"
+
+  if [ -n "$MOCK_DIR" ]; then
+    mkdir -p "${MOCK_DIR}/mod_installed"
+    cp -f "$DL_ZIP" "${MOCK_DIR}/mod_installed/installed.zip"
+    printf '%s\n' "$DL_SHA" > "${MOD_DIR_REAL}/.zip_sha256"
+    log "✓ [MOCK] 模块自更新模拟安装成功 (${MOD_VER} -> ${NEW_VER})"
+    exit 0
+  fi
+
+  # 调用 Root 管理器官方模块安装通道（KernelSU / APatch / Magisk）
+  if [ -x /data/adb/ksud ]; then
+    log "正在通过 KernelSU (ksud module install) 安装模块更新..."
+    /data/adb/ksud module install "$DL_ZIP" || { err "ksud module install 返回错误！"; exit 34; }
+  elif [ -x /data/adb/apd ]; then
+    log "正在通过 APatch (apd module install) 安装模块更新..."
+    /data/adb/apd module install "$DL_ZIP" || { err "apd module install 返回错误！"; exit 34; }
+  elif command -v magisk >/dev/null 2>&1; then
+    log "正在通过 Magisk (magisk --install-module) 安装模块更新..."
+    magisk --install-module "$DL_ZIP" || { err "magisk --install-module 返回错误！"; exit 34; }
+  else
+    err "未找到 ksud / apd / magisk 模块安装命令，请手动刷入 ${DL_ZIP}"
+    exit 35
+  fi
+
+  # 同步记录最新安装包 SHA-256
+  [ -d /data/adb/modules_update/o1_esp_boot_sync ] && printf '%s\n' "$DL_SHA" > /data/adb/modules_update/o1_esp_boot_sync/.zip_sha256
+  [ -d "$MOD_DIR_REAL" ] && printf '%s\n' "$DL_SHA" > "${MOD_DIR_REAL}/.zip_sha256"
+  sync
+  log "✓ 模块已成功更新至 ${NEW_VER:-最新}！重启手机后即自动生效。"
+  exit 0
+}
+
 # 非阻塞后台任务启动（供 WebUI 调用，彻底避免 ksu.exec 阻塞页面滑动）
 cmd_start_bg() {
   SUBCMD="$1"
@@ -708,11 +989,16 @@ cmd_poll_job() {
 }
 
 case "$CMD" in
-  inspect)      cmd_inspect ;;
-  check)        cmd_check ;;
-  update)       cmd_update ;;
-  start-check)  cmd_start_bg check ;;
-  start-update) cmd_start_bg update ;;
-  poll-job)     cmd_poll_job ;;
-  *)            err "未知子命令: $CMD（支持 inspect / check / update / start-check / start-update / poll-job）"; exit 1 ;;
+  inspect)             cmd_inspect ;;
+  check)               cmd_check ;;
+  update)              cmd_update ;;
+  switch-uefi)         cmd_switch_uefi ;;
+  check-module)        cmd_check_module ;;
+  update-module)       cmd_update_module ;;
+  start-check)         cmd_start_bg check ;;
+  start-update)        cmd_start_bg update ;;
+  start-check-module)  cmd_start_bg check-module ;;
+  start-update-module) cmd_start_bg update-module ;;
+  poll-job)            cmd_poll_job ;;
+  *)                   err "未知子命令: $CMD"; exit 1 ;;
 esac

@@ -1,0 +1,7 @@
+#!/system/bin/sh
+MODDIR="/data/adb/modules/o1_esp_boot_sync"
+if [ ! -f "$MODDIR/update_uefi.sh" ]; then
+  echo "[O1-SWITCH-UEFI][ERR] 未找到 $MODDIR/update_uefi.sh" >&2
+  exit 1
+fi
+exec sh "$MODDIR/update_uefi.sh" switch-uefi "$@"

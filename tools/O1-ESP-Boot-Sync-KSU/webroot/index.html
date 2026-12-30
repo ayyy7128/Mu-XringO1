@@ -46,7 +46,7 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 body {
   margin: 0;
-  padding: 16px 14px 40px;
+  padding: 16px 14px 44px;
   font-family: -apple-system, "MiSans", "PingFang SC", "Noto Sans CJK SC", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
@@ -54,6 +54,7 @@ body {
 }
 .wrap { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
 .header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px; }
+.title-row { display: flex; align-items: center; gap: 8px; }
 .title-box h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.2px; }
 .title-box p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
 .card {
@@ -80,7 +81,7 @@ body {
 .stat .k { font-size: 11px; color: var(--muted); }
 .stat .v { font-size: 14px; font-weight: 700; margin-top: 2px; word-break: break-all; }
 .desc { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--muted); word-break: break-all; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--muted); word-break: break-all; white-space: pre-line; }
 .btn {
   appearance: none; border: none; border-radius: 14px;
   padding: 11px 16px; font-size: 14px; font-weight: 600; cursor: pointer;
@@ -90,9 +91,10 @@ body {
 .btn:active { transform: scale(0.98); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .btn-primary { background: var(--accent); color: #fff; width: 100%; }
+.btn-reboot { background: linear-gradient(135deg, #0d84ff, #2563eb); color: #fff; width: 100%; }
 .btn-ghost { background: var(--sub); color: var(--text); padding: 9px 13px; font-size: 13px; border-radius: 12px; }
 .btn-row { display: flex; gap: 8px; margin-top: 10px; }
-.btn-row .btn-primary { flex: 1; }
+.btn-row .btn-primary, .btn-row .btn-reboot { flex: 1; }
 .os-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 4px; }
 .os-btn {
   appearance: none; border: 1.5px solid var(--border); background: var(--sub); color: var(--text);
@@ -102,10 +104,9 @@ body {
 }
 .os-btn:active { transform: scale(0.98); }
 .os-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.os-btn.active {
-  border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
-}
+.os-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .os-btn .tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(13,132,255,.15); color: var(--accent); }
+.divider { height: 1px; background: var(--border); margin: 14px 0 12px; }
 .sel-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .sel-row label { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 select.mi-select {
@@ -140,8 +141,11 @@ pre.log {
 <div class="wrap">
   <div class="header">
     <div class="title-box">
-      <h1>O1 多系统助手</h1>
-      <p>小米玄戒 XRING O1 · 默认系统 / UEFI 更新 / Boot &amp; 固件</p>
+      <div class="title-row">
+        <h1>O1 多系统助手</h1>
+        <span class="pill pill-info" id="pillModVer">v2.3</span>
+      </div>
+      <p>小米玄戒 XRING O1 · 切槽重启 / 默认系统 / UEFI &amp; 模块更新</p>
     </div>
     <button class="btn btn-ghost" id="btnRefresh" onclick="refreshAll()">刷新状态</button>
   </div>
@@ -160,14 +164,17 @@ pre.log {
     </div>
   </div>
 
-  <!-- 1. UEFI 默认启动系统 -->
+  <!-- 1. UEFI 默认启动系统 + 一键切槽重启 -->
   <div class="card">
     <div class="card-head">
-      <h2 class="card-title">1. UEFI 默认启动系统</h2>
+      <h2 class="card-title">1. 默认启动系统 &amp; 切槽重启</h2>
       <span class="pill pill-info" id="pillDefOs">Windows 11</span>
     </div>
-    <p class="desc">修改写入 ESP:\EFI\O1Boot\default.txt，重启进入 UEFI 菜单后倒计时自动启动所选系统（也可在 UEFI 界面同时按 <b>Vol+ &amp; Vol-</b> 锁定默认）。</p>
+    <p class="desc">点击下方卡片设置 UEFI 默认启动系统（写入 ESP:\EFI\O1Boot\default.txt，也可在 UEFI 内同时按 <b>Vol+ &amp; Vol-</b> 锁定），再点下方按钮一键切槽并重启进入 UEFI。</p>
     <div class="os-grid" id="osGrid"></div>
+    <div class="divider"></div>
+    <div id="switchNotice"></div>
+    <button class="btn btn-reboot" id="btnSwitchUefi" onclick="runSwitchUefi()" disabled>一键切槽并重启进入 UEFI</button>
   </div>
 
   <!-- 2. 在线更新 UEFI -->
@@ -220,6 +227,21 @@ pre.log {
     </div>
   </div>
 
+  <!-- 5. 模块自更新 -->
+  <div class="card">
+    <div class="card-head">
+      <h2 class="card-title">5. 模块自更新 (O1 多系统助手)</h2>
+      <span class="pill pill-muted" id="pillModUpd">当前 v2.3</span>
+    </div>
+    <p class="desc">直接从 <b>ayyy7128/Mu-XringO1</b> 最新 Release 拉取最新版 KSU 模块包（共用上方下载通道），校验 SHA-256 与模块 ID 后通过 KernelSU 官方接口安全安装，重启生效。</p>
+    <div id="modNotice"></div>
+    <div class="mono" id="txtModInfo" style="margin-bottom:10px;"></div>
+    <div class="btn-row">
+      <button class="btn btn-ghost" id="btnCheckMod" onclick="runCheckModule()">检查模块更新</button>
+      <button class="btn btn-primary" id="btnUpdateMod" onclick="runUpdateModule()">下载并更新模块</button>
+    </div>
+  </div>
+
   <!-- 实时日志 -->
   <div class="card">
     <div class="card-head">
@@ -244,6 +266,7 @@ let cbSeq = 0;
 let lastStatus = null;
 let lastUefiInspect = null;
 let lastUefiCheck = null;
+let lastModCheck = null;
 
 function appendLog(msg) {
   const el = document.getElementById("logBox");
@@ -277,15 +300,20 @@ function ksuExec(cmd) {
 
 function setBusy(v) {
   busy = v;
-  for (const id of ["btnRefresh", "btnSyncBoot", "btnExtractFw", "btnClearReq", "btnCheckUefi", "btnUpdateUefi", "selMirror"]) {
+  for (const id of [
+    "btnRefresh", "btnSwitchUefi", "btnSyncBoot", "btnExtractFw", "btnClearReq",
+    "btnCheckUefi", "btnUpdateUefi", "btnCheckMod", "btnUpdateMod", "selMirror"
+  ]) {
     const el = document.getElementById(id);
     if (el) el.disabled = v;
   }
   document.querySelectorAll(".os-btn").forEach(b => { b.disabled = v; });
   if (!v) {
-    // 恢复条件禁用状态
+    const canUefi = !!(lastUefiInspect && lastUefiInspect.can_update);
     const btnUpd = document.getElementById("btnUpdateUefi");
-    if (btnUpd) btnUpd.disabled = !(lastUefiInspect && lastUefiInspect.can_update);
+    if (btnUpd) btnUpd.disabled = !canUefi;
+    const btnSw = document.getElementById("btnSwitchUefi");
+    if (btnSw) btnSw.disabled = !canUefi;
     const btnExt = document.getElementById("btnExtractFw");
     const hasReq = lastStatus && lastStatus.request && Array.isArray(lastStatus.request.items) && lastStatus.request.items.length > 0;
     if (btnExt) btnExt.disabled = !hasReq;
@@ -302,7 +330,44 @@ function escHtml(s) {
   return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-function renderDefaultOs(st) {
+function pollBgJob(jobType, streamLog, onDone) {
+  let lastLen = 0;
+  let polls = 0;
+  const maxPolls = streamLog ? 240 : 80;
+
+  async function tick() {
+    polls++;
+    try {
+      const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" poll-job`);
+      const text = (r.stdout || "").replace(/\r\n/g, "\n");
+      const nl = text.indexOf("\n");
+      const hdr = (nl >= 0 ? text.slice(0, nl) : text).trim();
+      const body = nl >= 0 ? text.slice(nl + 1) : "";
+
+      if (streamLog && body.length > lastLen) {
+        const chunk = body.slice(lastLen).trimEnd();
+        if (chunk) appendLog(chunk);
+        lastLen = body.length;
+      }
+
+      const mState = /STATE=(\S+)/.exec(hdr);
+      const mRc = /RC=(-?\d+)/.exec(hdr);
+      const state = mState ? mState[1] : "done";
+      const rc = mRc ? Number(mRc[1]) : 1;
+
+      if (state === "running" && polls < maxPolls) {
+        setTimeout(tick, 450);
+        return;
+      }
+      onDone({ state, rc, body });
+    } catch (e) {
+      onDone({ state: "error", rc: -1, body: "", err: e.message });
+    }
+  }
+  setTimeout(tick, 250);
+}
+
+function renderDefaultOs(st, ins) {
   const cur = st.default_os || "win11";
   const sup = Array.isArray(st.supported_os) && st.supported_os.length > 0
     ? st.supported_os
@@ -320,6 +385,22 @@ function renderDefaultOs(st) {
       ${active ? '<span class="tag">默认</span>' : ''}
     </button>`;
   }).join("");
+
+  const swNotice = document.getElementById("switchNotice");
+  const btnSw = document.getElementById("btnSwitchUefi");
+  if (ins && ins.can_update) {
+    btnSw.disabled = false;
+    btnSw.textContent = `切槽至 boot${ins.uefi_slot} (UEFI) 并立即重启`;
+    if (st.boot_state === "missing" || st.boot_state === "outdated") {
+      swNotice.innerHTML = `<div class="notice notice-warn">提示：ESP 中的 Android boot.img 尚未同步或已过期，建议先在下方第 3 步同步一次，以确保随时能从 UEFI 返回 HyperOS。</div>`;
+    } else {
+      swNotice.innerHTML = "";
+    }
+  } else {
+    btnSw.disabled = true;
+    btnSw.textContent = "未检出合法 UEFI 槽位，已禁止切槽";
+    swNotice.innerHTML = "";
+  }
 }
 
 function renderUefiPanel(ins, chk) {
@@ -335,8 +416,7 @@ function renderUefiPanel(ins, chk) {
     return;
   }
 
-  const slotLine = `boot_a=${ins.slot_a_kind || "?"}  |  boot_b=${ins.slot_b_kind || "?"}`;
-  const lines = [slotLine];
+  const lines = [`boot_a=${ins.slot_a_kind || "?"}  |  boot_b=${ins.slot_b_kind || "?"}`];
   if (ins.uefi_slot) {
     lines.push(`已锁定 UEFI 槽: boot${ins.uefi_slot}  (SHA-256: ${(ins.uefi_sha256 || "").slice(0, 18)}…)`);
   }
@@ -367,6 +447,33 @@ function renderUefiPanel(ins, chk) {
   infoEl.textContent = lines.join("\n");
 }
 
+function renderModPanel(ins, chk) {
+  const ver = (ins && ins.mod_version) ? ins.mod_version : "v2.3";
+  setPill("pillModVer", "pill-info", ver);
+  const noticeEl = document.getElementById("modNotice");
+  const infoEl = document.getElementById("txtModInfo");
+  const btnUpd = document.getElementById("btnUpdateMod");
+
+  if (!chk || !chk.ok) {
+    setPill("pillModUpd", "pill-muted", `当前 ${ver}`);
+    noticeEl.innerHTML = "";
+    infoEl.textContent = ins && ins.mod_zip_sha256 ? `本机安装包 SHA-256: ${ins.mod_zip_sha256.slice(0, 20)}…` : "";
+    btnUpd.textContent = "下载并更新模块";
+    return;
+  }
+
+  infoEl.textContent = `本机: ${chk.local_version}  |  远程最新: ${chk.remote_version}\n远程 SHA-256: ${(chk.remote_sha256 || "").slice(0, 24)}…`;
+  if (chk.up_to_date) {
+    setPill("pillModUpd", "pill-ok", `已是最新 (${chk.local_version})`);
+    noticeEl.innerHTML = `<div class="notice notice-ok">✓ 当前模块已是最新版本，无需更新。</div>`;
+    btnUpd.textContent = "已是最新（可强制重装）";
+  } else {
+    setPill("pillModUpd", "pill-warn", `可更新至 ${chk.remote_version}`);
+    noticeEl.innerHTML = `<div class="notice notice-warn">发现模块新版 <b>${escHtml(chk.remote_version)}</b>，点击更新将校验 SHA-256 并自动通过 KernelSU 安装。</div>`;
+    btnUpd.textContent = `下载并更新至 ${chk.remote_version}`;
+  }
+}
+
 function renderStatus(st, ins) {
   lastStatus = st;
   lastUefiInspect = ins;
@@ -376,8 +483,9 @@ function renderStatus(st, ins) {
   document.getElementById("stSlot").textContent = `${st.slot ? "boot" + st.slot : "?"} / ${uSlot}`;
   setPill("pillEnv", st.esp_found ? "pill-ok" : "pill-err", st.esp_found ? "ESP 就绪" : "无 ESP");
 
-  renderDefaultOs(st);
+  renderDefaultOs(st, ins);
   renderUefiPanel(ins, lastUefiCheck);
+  renderModPanel(ins, lastModCheck);
 
   // Boot 状态
   document.getElementById("txtBootDesc").textContent = st.boot_msg || "";
@@ -494,41 +602,34 @@ async function runSetDefault(osTok) {
   }
 }
 
-function pollUefiJob(jobType, onDone) {
-  let lastLen = 0;
-  let polls = 0;
-  const maxPolls = jobType === "update" ? 240 : 80;
+async function runSwitchUefi() {
+  if (busy || !lastUefiInspect || !lastUefiInspect.can_update) return;
+  const defName = lastStatus ? (OS_LABELS[lastStatus.default_os] || lastStatus.default_os || "Windows 11") : "Windows 11";
+  const bootWarn = (lastStatus && (lastStatus.boot_state === "missing" || lastStatus.boot_state === "outdated"))
+    ? "\n⚠ 注意：当前 ESP Android boot.img 未同步，建议先点第 3 步同步再切槽！\n"
+    : "";
+  const msg = `确认切换启动槽位并立即重启进入 UEFI？\n\n` +
+    `• 当前 Android 槽：boot${lastUefiInspect.active_slot}\n` +
+    `• 切换目标 UEFI 槽：boot${lastUefiInspect.uefi_slot}（已验明合法 UEFI）\n` +
+    `• UEFI 默认启动系统：${defName}\n` +
+    bootWarn +
+    `\n点击确定后将调用原厂 BootControl HAL 切槽、回读校验并重启手机。`;
+  if (!window.confirm(msg)) return;
 
-  async function tick() {
-    polls++;
-    try {
-      const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" poll-job`);
-      const text = (r.stdout || "").replace(/\r\n/g, "\n");
-      const nl = text.indexOf("\n");
-      const hdr = (nl >= 0 ? text.slice(0, nl) : text).trim();
-      const body = nl >= 0 ? text.slice(nl + 1) : "";
-
-      if (jobType === "update" && body.length > lastLen) {
-        const chunk = body.slice(lastLen).trimEnd();
-        if (chunk) appendLog(chunk);
-        lastLen = body.length;
-      }
-
-      const mState = /STATE=(\S+)/.exec(hdr);
-      const mRc = /RC=(-?\d+)/.exec(hdr);
-      const state = mState ? mState[1] : "done";
-      const rc = mRc ? Number(mRc[1]) : 1;
-
-      if (state === "running" && polls < maxPolls) {
-        setTimeout(tick, 450);
-        return;
-      }
-      onDone({ state, rc, body });
-    } catch (e) {
-      onDone({ state: "error", rc: -1, body: "", err: e.message });
+  setBusy(true);
+  appendLog(`正在调用原厂 AIDL BootControl 切槽至 boot${lastUefiInspect.uefi_slot} 并重启...`);
+  try {
+    const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" switch-uefi`);
+    if (r.stdout.trim()) appendLog(r.stdout.trim());
+    if (r.stderr.trim()) appendLog("[STDERR] " + r.stderr.trim());
+    if (r.errno !== 0) {
+      appendLog(`✗ 切槽失败 (rc=${r.errno})，已中止重启。`);
+      setBusy(false);
     }
+  } catch (e) {
+    appendLog("✗ 切槽异常: " + e.message);
+    setBusy(false);
   }
-  setTimeout(tick, 250);
 }
 
 async function runCheckUefi() {
@@ -537,7 +638,7 @@ async function runCheckUefi() {
   const btnChk = document.getElementById("btnCheckUefi");
   setBusy(true);
   btnChk.textContent = "检查中…";
-  appendLog(`正在后台检查 ayyy7128/Mu-XringO1 最新 Release (mirror=${mirror})...`);
+  appendLog(`正在后台检查 ayyy7128/Mu-XringO1 最新 UEFI Release (mirror=${mirror})...`);
   try {
     const startR = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" start-check --mirror "${mirror}"`);
     if (startR.errno !== 0) {
@@ -546,17 +647,11 @@ async function runCheckUefi() {
       setBusy(false);
       return;
     }
-    pollUefiJob("check", ({ state, rc, body, err }) => {
+    pollBgJob("check", false, ({ state, rc, body, err }) => {
       btnChk.textContent = "检查最新版本";
       setBusy(false);
-      if (err) {
-        appendLog("✗ 轮询异常: " + err);
-        return;
-      }
-      if (state === "running") {
-        appendLog("✗ 检查超时，请切换下载通道重试。");
-        return;
-      }
+      if (err) { appendLog("✗ 轮询异常: " + err); return; }
+      if (state === "running") { appendLog("✗ 检查超时，请切换下载通道重试。"); return; }
       const lines = body.trim().split("\n").filter(Boolean);
       const jsonLine = [...lines].reverse().find(l => l.trim().startsWith("{"));
       if (jsonLine) {
@@ -603,13 +698,11 @@ async function runUpdateUefi() {
       await refreshAll();
       return;
     }
-    pollUefiJob("update", async ({ state, rc, err }) => {
-      if (err) {
-        appendLog("✗ 轮询异常: " + err);
-      } else if (state === "running") {
-        appendLog("✗ 更新超时，请检查日志与网络状态。");
-      } else if (rc === 0) {
-        appendLog("✓ UEFI 更新与回读校验全部通过！重启切换至 UEFI 槽即可体验新版菜单。");
+    pollBgJob("update", true, async ({ state, rc, err }) => {
+      if (err) appendLog("✗ 轮询异常: " + err);
+      else if (state === "running") appendLog("✗ 更新超时，请检查日志与网络状态。");
+      else if (rc === 0) {
+        appendLog("✓ UEFI 更新与回读校验全部通过！可点击第 1 步「一键切槽并重启进入 UEFI」体验。");
         lastUefiCheck = null;
       } else {
         appendLog(`✗ UEFI 更新中止 (rc=${rc})`);
@@ -619,6 +712,85 @@ async function runUpdateUefi() {
     });
   } catch (e) {
     appendLog("✗ 更新异常: " + e.message);
+    setBusy(false);
+    await refreshAll();
+  }
+}
+
+async function runCheckModule() {
+  if (busy) return;
+  const mirror = document.getElementById("selMirror").value || "auto";
+  const btn = document.getElementById("btnCheckMod");
+  setBusy(true);
+  btn.textContent = "检查中…";
+  appendLog(`正在后台检查 O1 多系统助手 KSU 模块更新 (mirror=${mirror})...`);
+  try {
+    const startR = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" start-check-module --mirror "${mirror}"`);
+    if (startR.errno !== 0) {
+      appendLog("✗ 启动模块检查失败: " + (startR.stderr || startR.stdout));
+      btn.textContent = "检查模块更新";
+      setBusy(false);
+      return;
+    }
+    pollBgJob("check-module", false, ({ state, rc, body, err }) => {
+      btn.textContent = "检查模块更新";
+      setBusy(false);
+      if (err) { appendLog("✗ 轮询异常: " + err); return; }
+      if (state === "running") { appendLog("✗ 模块检查超时，请切换下载通道重试。"); return; }
+      const lines = body.trim().split("\n").filter(Boolean);
+      const jsonLine = [...lines].reverse().find(l => l.trim().startsWith("{"));
+      if (jsonLine) {
+        try {
+          lastModCheck = JSON.parse(jsonLine);
+          renderModPanel(lastUefiInspect, lastModCheck);
+          if (lastModCheck.ok) {
+            appendLog(`✓ 模块检测完成：本机 ${lastModCheck.local_version}，远程 ${lastModCheck.remote_version}（${lastModCheck.up_to_date ? "已是最新" : "可更新"}）`);
+          } else {
+            appendLog(`✗ 模块检测失败: ${lastModCheck.reason || body}`);
+          }
+          return;
+        } catch (_) {}
+      }
+      appendLog(`✗ 模块检测返回异常 (rc=${rc}): ${body.trim() || "无输出"}`);
+    });
+  } catch (e) {
+    appendLog("✗ 模块检测异常: " + e.message);
+    btn.textContent = "检查模块更新";
+    setBusy(false);
+  }
+}
+
+async function runUpdateModule() {
+  if (busy) return;
+  const mirror = document.getElementById("selMirror").value || "auto";
+  if (!window.confirm("确认从 ayyy7128/Mu-XringO1 最新 Release 下载并自动安装新版 KSU 模块？\n\n安装前会核验 SHA-256 与模块 ID，安装后重启手机生效。")) return;
+
+  const btn = document.getElementById("btnUpdateMod");
+  setBusy(true);
+  btn.textContent = "下载安装中…";
+  appendLog(`开始后台下载并自更新 O1 多系统助手模块 (mirror=${mirror})...`);
+  try {
+    const startR = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" start-update-module --mirror "${mirror}"`);
+    if (startR.errno !== 0) {
+      appendLog("✗ 启动模块更新失败: " + (startR.stderr || startR.stdout));
+      btn.textContent = "下载并更新模块";
+      setBusy(false);
+      return;
+    }
+    pollBgJob("update-module", true, async ({ state, rc, err }) => {
+      if (err) appendLog("✗ 轮询异常: " + err);
+      else if (state === "running") appendLog("✗ 模块更新超时，请检查日志。");
+      else if (rc === 0) {
+        appendLog("✓ 模块自更新完成！重启手机后新版 WebUI 与脚本即刻生效。");
+        lastModCheck = null;
+      } else {
+        appendLog(`✗ 模块自更新中止 (rc=${rc})`);
+      }
+      setBusy(false);
+      await refreshAll();
+    });
+  } catch (e) {
+    appendLog("✗ 模块更新异常: " + e.message);
     setBusy(false);
     await refreshAll();
   }
