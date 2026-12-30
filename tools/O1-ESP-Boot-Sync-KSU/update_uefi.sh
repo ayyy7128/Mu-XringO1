@@ -22,8 +22,10 @@ REPO="ayyy7128/Mu-XringO1"
 MIRROR_MODE="auto"
 LOCAL_FILE=""
 MOCK_DIR=""
-TMP_DIR="/data/local/tmp/o1_uefi_upd"
+TMP_DIR="/data/local/tmp/o1_uefi_upd_$$"
+JOB_DIR="/data/local/tmp/o1_uefi_job"
 BACKUP_DIR="/data/adb/o1_uefi_backup"
+SELF_SCRIPT="$0"
 
 log() { echo "[O1-UEFI-UPD] $*"; }
 err() { echo "[O1-UEFI-UPD][ERR] $*" >&2; }
@@ -65,7 +67,8 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$MOCK_DIR" ]; then
-  TMP_DIR="${MOCK_DIR}/tmp_upd"
+  TMP_DIR="${MOCK_DIR}/tmp_upd_$$"
+  JOB_DIR="${MOCK_DIR}/job"
   BACKUP_DIR="${MOCK_DIR}/backup"
 fi
 
@@ -328,6 +331,7 @@ inspect_slots() {
 http_get_file() {
   URL="$1"
   OUT="$2"
+  TMO="${3:-10}"
   rm -f "$OUT"
   if command -v curl >/dev/null 2>&1; then
     CA_ARG=""
@@ -337,25 +341,25 @@ http_get_file() {
       CA_ARG="--capath /system/etc/security/cacerts"
     fi
     # shellcheck disable=SC2086
-    if curl -fsSL $CA_ARG --connect-timeout 12 --max-time 90 -A "O1-KSU-UEFI-Updater/2.1" -o "$OUT" "$URL" 2>/dev/null; then
+    if curl -fsSL $CA_ARG --connect-timeout "$TMO" --max-time $((TMO * 6)) -A "O1-KSU-UEFI-Updater/2.2" -o "$OUT" "$URL" 2>/dev/null; then
       return 0
     fi
   fi
   if command -v wget >/dev/null 2>&1; then
-    if wget -q -T 25 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null; then
+    if wget -q -T "$TMO" -U "O1-KSU-UEFI-Updater/2.2" -O "$OUT" "$URL" 2>/dev/null; then
       return 0
     fi
   fi
   for BB in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
     if [ -x "$BB" ]; then
-      if "$BB" wget -q -T 12 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null; then
+      if "$BB" wget -q -T "$TMO" -U "O1-KSU-UEFI-Updater/2.2" -O "$OUT" "$URL" 2>/dev/null; then
         return 0
       fi
       return 1
     fi
   done
   if command -v busybox >/dev/null 2>&1; then
-    busybox wget -q -T 12 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null
+    busybox wget -q -T "$TMO" -U "O1-KSU-UEFI-Updater/2.2" -O "$OUT" "$URL" 2>/dev/null
     return $?
   fi
   err "系统缺少 curl / wget / busybox wget，无法联网下载。"
@@ -374,16 +378,15 @@ mirror_prefix_list() {
       echo "https://ghfast.top/"
       ;;
     http://*|https://*)
-      # 确保以 / 结尾
       case "$MIRROR_MODE" in
         */) echo "$MIRROR_MODE" ;;
         *)  echo "${MIRROR_MODE}/" ;;
       esac
       ;;
     auto|*)
-      echo "DIRECT"
       echo "https://gh-proxy.com/"
       echo "https://ghfast.top/"
+      echo "DIRECT"
       ;;
   esac
 }
@@ -391,6 +394,7 @@ mirror_prefix_list() {
 download_github_asset() {
   RAW_URL="$1"
   OUT_PATH="$2"
+  TMO="${3:-10}"
   USED_MIRROR=""
   for PFX in $(mirror_prefix_list); do
     if [ "$PFX" = "DIRECT" ]; then
@@ -398,7 +402,7 @@ download_github_asset() {
     else
       TRY_URL="${PFX}${RAW_URL}"
     fi
-    if http_get_file "$TRY_URL" "$OUT_PATH" && [ -s "$OUT_PATH" ]; then
+    if http_get_file "$TRY_URL" "$OUT_PATH" "$TMO" && [ -s "$OUT_PATH" ]; then
       USED_MIRROR="$PFX"
       return 0
     fi
@@ -431,25 +435,24 @@ fetch_latest_release_meta() {
     return 0
   fi
 
-  # 策略 1：优先尝试 GitHub API 获取精确 tag、asset URL 与文件字节数
+  # 策略 1：快速尝试 GitHub API（5s 超时）获取精确 tag，超时不阻塞直接走镜像拉 SHA256SUMS.txt
   API_JSON="${TMP_DIR}/release.json"
   if [ "$MIRROR_MODE" = "auto" ] || [ "$MIRROR_MODE" = "direct" ]; then
-    if http_get_file "https://api.github.com/repos/${REPO}/releases/latest" "$API_JSON" && [ -s "$API_JSON" ]; then
+    if http_get_file "https://api.github.com/repos/${REPO}/releases/latest" "$API_JSON" 5 && [ -s "$API_JSON" ]; then
       REL_TAG="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$API_JSON" | head -n 1)"
-      # 提取匹配的 asset name 与 size（API JSON 格式化或单行均兼容）
       REL_ASSET="$(tr ',' '\n' < "$API_JSON" | sed -n "s/.*\"name\"[[:space:]]*:[[:space:]]*\"\(Mu-${DEV}-[^\"]*\.img\)\".*/\1/p" | head -n 1)"
       REL_URL="$(tr ',' '\n' < "$API_JSON" | sed -n "s/.*\"browser_download_url\"[[:space:]]*:[[:space:]]*\"\(https:\/\/[^\"]*\/Mu-${DEV}-[^\"]*\.img\)\".*/\1/p" | head -n 1)"
     fi
   fi
 
-  # 拉取权威 SHA256SUMS.txt（支持直连 + 镜像自动兜底，不依赖 GitHub API）
+  # 拉取权威 SHA256SUMS.txt（auto 模式优先国内加速镜像，通常 <1s 返回）
   SUMS_FILE="${TMP_DIR}/SHA256SUMS.txt"
   if [ -n "$REL_TAG" ]; then
     SUMS_RAW_URL="https://github.com/${REPO}/releases/download/${REL_TAG}/SHA256SUMS.txt"
   else
     SUMS_RAW_URL="https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt"
   fi
-  if ! download_github_asset "$SUMS_RAW_URL" "$SUMS_FILE"; then
+  if ! download_github_asset "$SUMS_RAW_URL" "$SUMS_FILE" 8; then
     err "无法获取最新 Release 的 SHA256SUMS.txt（请检查网络或切换镜像源）。"
     return 1
   fi
@@ -580,7 +583,7 @@ cmd_update() {
       cp -f "${MOCK_DIR}/release/${REL_ASSET}" "$DL_IMG"
     else
       log "正在下载 ${REL_ASSET} ..."
-      if ! download_github_asset "$REL_URL" "$DL_IMG"; then
+      if ! download_github_asset "$REL_URL" "$DL_IMG" 25; then
         err "下载镜像失败: ${REL_URL}"
         exit 14
       fi
@@ -651,9 +654,65 @@ cmd_update() {
   exit 0
 }
 
+# 非阻塞后台任务启动（供 WebUI 调用，彻底避免 ksu.exec 阻塞页面滑动）
+cmd_start_bg() {
+  SUBCMD="$1"
+  mkdir -p "$JOB_DIR"
+  if [ -f "${JOB_DIR}/pid" ]; then
+    OLD_PID="$(cat "${JOB_DIR}/pid" 2>/dev/null || true)"
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+      printf '{"started":false,"running":true,"job":"%s"}\n' "$(cat "${JOB_DIR}/kind" 2>/dev/null || echo unknown)"
+      exit 0
+    fi
+  fi
+  rm -f "${JOB_DIR}/rc" "${JOB_DIR}/out" "${JOB_DIR}/pid"
+  printf '%s\n' "$SUBCMD" > "${JOB_DIR}/kind"
+  : > "${JOB_DIR}/out"
+
+  # 严格重定向 </dev/null >/dev/null 2>&1 确保立刻脱离 ksu.exec 管道，绝不卡住 WebView
+  (
+    sh "$SELF_SCRIPT" "$SUBCMD" --mirror "$MIRROR_MODE" ${MOCK_DIR:+--mock-dir "$MOCK_DIR"} > "${JOB_DIR}/out" 2>&1
+    RC=$?
+    printf '%d\n' "$RC" > "${JOB_DIR}/rc"
+    rm -f "${JOB_DIR}/pid"
+  ) </dev/null >/dev/null 2>&1 &
+  BG_PID=$!
+  printf '%d\n' "$BG_PID" > "${JOB_DIR}/pid"
+  printf '{"started":true,"running":true,"job":"%s","pid":%d}\n' "$SUBCMD" "$BG_PID"
+  exit 0
+}
+
+cmd_poll_job() {
+  if [ ! -d "$JOB_DIR" ]; then
+    echo "STATE=idle JOB=none RC=0"
+    exit 0
+  fi
+  KIND="$(cat "${JOB_DIR}/kind" 2>/dev/null | tr -d '\r\n' || echo none)"
+  if [ -f "${JOB_DIR}/rc" ]; then
+    RC="$(cat "${JOB_DIR}/rc" 2>/dev/null | tr -d '\r\n' || echo 1)"
+    echo "STATE=done JOB=${KIND} RC=${RC}"
+  elif [ -f "${JOB_DIR}/pid" ]; then
+    PID="$(cat "${JOB_DIR}/pid" 2>/dev/null | tr -d '\r\n' || true)"
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+      echo "STATE=running JOB=${KIND} RC=-1"
+    else
+      echo "STATE=done JOB=${KIND} RC=1"
+    fi
+  else
+    echo "STATE=idle JOB=${KIND} RC=0"
+  fi
+  if [ -f "${JOB_DIR}/out" ]; then
+    cat "${JOB_DIR}/out"
+  fi
+  exit 0
+}
+
 case "$CMD" in
-  inspect) cmd_inspect ;;
-  check)   cmd_check ;;
-  update)  cmd_update ;;
-  *)       err "未知子命令: $CMD（支持 inspect / check / update）"; exit 1 ;;
+  inspect)      cmd_inspect ;;
+  check)        cmd_check ;;
+  update)       cmd_update ;;
+  start-check)  cmd_start_bg check ;;
+  start-update) cmd_start_bg update ;;
+  poll-job)     cmd_poll_job ;;
+  *)            err "未知子命令: $CMD（支持 inspect / check / update / start-check / start-update / poll-job）"; exit 1 ;;
 esac

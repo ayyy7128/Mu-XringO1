@@ -182,7 +182,7 @@ pre.log {
     <div class="sel-row">
       <label for="selMirror">下载通道</label>
       <select class="mi-select" id="selMirror">
-        <option value="auto" selected>自动（优先直连，失败切国内镜像）</option>
+        <option value="auto" selected>自动（优先国内加速镜像，失败切直连）</option>
         <option value="ghproxy">国内加速镜像 (gh-proxy.com)</option>
         <option value="ghfast">国内加速镜像 (ghfast.top)</option>
         <option value="direct">仅直连 GitHub</option>
@@ -494,28 +494,88 @@ async function runSetDefault(osTok) {
   }
 }
 
+function pollUefiJob(jobType, onDone) {
+  let lastLen = 0;
+  let polls = 0;
+  const maxPolls = jobType === "update" ? 240 : 80;
+
+  async function tick() {
+    polls++;
+    try {
+      const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" poll-job`);
+      const text = (r.stdout || "").replace(/\r\n/g, "\n");
+      const nl = text.indexOf("\n");
+      const hdr = (nl >= 0 ? text.slice(0, nl) : text).trim();
+      const body = nl >= 0 ? text.slice(nl + 1) : "";
+
+      if (jobType === "update" && body.length > lastLen) {
+        const chunk = body.slice(lastLen).trimEnd();
+        if (chunk) appendLog(chunk);
+        lastLen = body.length;
+      }
+
+      const mState = /STATE=(\S+)/.exec(hdr);
+      const mRc = /RC=(-?\d+)/.exec(hdr);
+      const state = mState ? mState[1] : "done";
+      const rc = mRc ? Number(mRc[1]) : 1;
+
+      if (state === "running" && polls < maxPolls) {
+        setTimeout(tick, 450);
+        return;
+      }
+      onDone({ state, rc, body });
+    } catch (e) {
+      onDone({ state: "error", rc: -1, body: "", err: e.message });
+    }
+  }
+  setTimeout(tick, 250);
+}
+
 async function runCheckUefi() {
   if (busy) return;
-  setBusy(true);
   const mirror = document.getElementById("selMirror").value || "auto";
-  appendLog(`正在检查 ayyy7128/Mu-XringO1 最新 Release (mirror=${mirror})...`);
+  const btnChk = document.getElementById("btnCheckUefi");
+  setBusy(true);
+  btnChk.textContent = "检查中…";
+  appendLog(`正在后台检查 ayyy7128/Mu-XringO1 最新 Release (mirror=${mirror})...`);
   try {
-    const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" check --mirror "${mirror}"`);
-    const line = r.stdout.trim().split("\n").pop();
-    if (line && line.startsWith("{")) {
-      lastUefiCheck = JSON.parse(line);
-      renderUefiPanel(lastUefiInspect, lastUefiCheck);
-      if (lastUefiCheck.ok) {
-        appendLog(`✓ 最新版 ${lastUefiCheck.tag}: ${lastUefiCheck.asset_name} (${lastUefiCheck.up_to_date ? "本机已是最新" : "可更新"})`);
-      } else {
-        appendLog(`✗ 检查失败: ${lastUefiCheck.reason || r.stderr}`);
-      }
-    } else {
-      appendLog("✗ 检查输出异常: " + (r.stderr || r.stdout));
+    const startR = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" start-check --mirror "${mirror}"`);
+    if (startR.errno !== 0) {
+      appendLog("✗ 启动检查失败: " + (startR.stderr || startR.stdout));
+      btnChk.textContent = "检查最新版本";
+      setBusy(false);
+      return;
     }
+    pollUefiJob("check", ({ state, rc, body, err }) => {
+      btnChk.textContent = "检查最新版本";
+      setBusy(false);
+      if (err) {
+        appendLog("✗ 轮询异常: " + err);
+        return;
+      }
+      if (state === "running") {
+        appendLog("✗ 检查超时，请切换下载通道重试。");
+        return;
+      }
+      const lines = body.trim().split("\n").filter(Boolean);
+      const jsonLine = [...lines].reverse().find(l => l.trim().startsWith("{"));
+      if (jsonLine) {
+        try {
+          lastUefiCheck = JSON.parse(jsonLine);
+          renderUefiPanel(lastUefiInspect, lastUefiCheck);
+          if (lastUefiCheck.ok) {
+            appendLog(`✓ 最新版 ${lastUefiCheck.tag}: ${lastUefiCheck.asset_name}（通道: ${lastUefiCheck.mirror}，${lastUefiCheck.up_to_date ? "本机已是最新" : "可更新"}）`);
+          } else {
+            appendLog(`✗ 检查失败: ${lastUefiCheck.reason || body}`);
+          }
+          return;
+        } catch (_) {}
+      }
+      appendLog(`✗ 检查返回异常 (rc=${rc}): ${body.trim() || "无输出"}`);
+    });
   } catch (e) {
     appendLog("✗ 检查异常: " + e.message);
-  } finally {
+    btnChk.textContent = "检查最新版本";
     setBusy(false);
   }
 }
@@ -531,21 +591,34 @@ async function runUpdateUefi() {
     `• 刷入前自动备份旧 UEFI，并执行 SHA-256 校验与回读核验`;
   if (!window.confirm(msg)) return;
 
+  const btnUpd = document.getElementById("btnUpdateUefi");
   setBusy(true);
-  appendLog(`开始在线更新 UEFI -> boot${targetSlot} (mirror=${mirror})...`);
+  btnUpd.textContent = "下载并更新中…";
+  appendLog(`开始后台在线更新 UEFI -> boot${targetSlot} (mirror=${mirror})...`);
   try {
-    const r = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" update --mirror "${mirror}"`);
-    if (r.stdout.trim()) appendLog(r.stdout.trim());
-    if (r.stderr.trim()) appendLog("[STDERR] " + r.stderr.trim());
-    if (r.errno === 0) {
-      appendLog("✓ UEFI 更新与回读校验全部通过！重启切换至 UEFI 槽即可体验新版菜单。");
-      lastUefiCheck = null;
-    } else {
-      appendLog(`✗ UEFI 更新中止 (rc=${r.errno})`);
+    const startR = await ksuExec(`sh "${MOD_DIR}/update_uefi.sh" start-update --mirror "${mirror}"`);
+    if (startR.errno !== 0) {
+      appendLog("✗ 启动更新失败: " + (startR.stderr || startR.stdout));
+      setBusy(false);
+      await refreshAll();
+      return;
     }
+    pollUefiJob("update", async ({ state, rc, err }) => {
+      if (err) {
+        appendLog("✗ 轮询异常: " + err);
+      } else if (state === "running") {
+        appendLog("✗ 更新超时，请检查日志与网络状态。");
+      } else if (rc === 0) {
+        appendLog("✓ UEFI 更新与回读校验全部通过！重启切换至 UEFI 槽即可体验新版菜单。");
+        lastUefiCheck = null;
+      } else {
+        appendLog(`✗ UEFI 更新中止 (rc=${rc})`);
+      }
+      setBusy(false);
+      await refreshAll();
+    });
   } catch (e) {
     appendLog("✗ 更新异常: " + e.message);
-  } finally {
     setBusy(false);
     await refreshAll();
   }
