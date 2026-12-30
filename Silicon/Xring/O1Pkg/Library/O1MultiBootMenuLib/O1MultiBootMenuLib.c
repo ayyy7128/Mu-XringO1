@@ -2036,11 +2036,27 @@ O1OpenPreferredEspRoot (
   EFI_HANDLE         *FsHandles = NULL;
   UINTN              FsCount    = 0;
   UINTN              Idx;
+  UINTN              Pass;
   EFI_FILE_PROTOCOL  *BestRoot  = NULL;
   UINTN              BestScore  = 0U;
 
-  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &FsCount, &FsHandles);
-  if (EFI_ERROR (Status) || (FsHandles == NULL) || (FsCount == 0)) {
+  for (Pass = 0U; Pass < 2U; Pass++) {
+    FsHandles = NULL;
+    FsCount   = 0U;
+    Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &FsCount, &FsHandles);
+    if (!EFI_ERROR (Status) && (FsHandles != NULL) && (FsCount > 0U)) {
+      break;
+    }
+    if (FsHandles != NULL) {
+      FreePool (FsHandles);
+      FsHandles = NULL;
+    }
+    if (Pass == 0U) {
+      EfiBootManagerConnectAll ();
+      FeedWatchdog ();
+    }
+  }
+  if ((FsHandles == NULL) || (FsCount == 0U)) {
     return NULL;
   }
 
@@ -2064,6 +2080,8 @@ O1OpenPreferredEspRoot (
       Score = 80U;
     } else if (O1RootHasPath (Root, L"\\EFI\\BOOT") || O1RootHasPath (Root, L"\\EFI")) {
       Score = 50U;
+    } else if (FsCount == 1U) {
+      Score = 10U;
     }
 
     if (Score > BestScore) {
@@ -2420,8 +2438,12 @@ RunO1MultiBootMenu (
           if (!EFI_ERROR (SaveSt)) {
             DefaultIdx = Selected;
             AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Default OS saved: %a", OsItems[Selected].Label);
+          } else if (SaveSt == EFI_WRITE_PROTECTED) {
+            AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Save default failed: ESP is write-protected");
+          } else if (SaveSt == EFI_NOT_FOUND) {
+            AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Save default failed: ESP volume not found");
           } else {
-            AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Save default failed (ESP not found)");
+            AsciiSPrint (NoticeBuf, sizeof (NoticeBuf), "Save default failed (status=0x%Lx)", (UINT64)SaveSt);
           }
           NoticePtr = NoticeBuf;
         } else {

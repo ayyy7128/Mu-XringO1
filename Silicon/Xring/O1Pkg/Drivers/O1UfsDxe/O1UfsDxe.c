@@ -1,6 +1,7 @@
 /** @file
-  XRING O1 warm legacy UFS, with a single read-only normal-LUN provider.
-  No HCE, UIC, PHY, clock, crypto, MCQ, media-write or secure-LUN commands.
+  XRING O1 warm legacy UFS, with LUN2 read + strictly ESP-window-gated write.
+  No HCE, UIC, PHY, clock, crypto, MCQ or secure-LUN commands; every sector
+  outside the GPT-verified unique EFI System Partition is hard write-protected.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -114,7 +115,12 @@ STATIC UINT32               mMask;
 STATIC UINT64               mBootMpidr;
 STATIC UINT64               mCommands;
 STATIC UINT64               mReadBytes;
-/* Cumulative completed UEFI reads, including preflight and repeated reads. */
+STATIC UINT64               mWriteBytes;
+STATIC BOOLEAN              mEspWriteEnabled;
+STATIC UINT64               mEspWriteStartLba;
+STATIC UINT64               mEspWriteEndLba;
+STATIC BOOLEAN              mWrittenSinceFlush;
+/* Cumulative completed UEFI reads/writes, including preflight and repeated reads. */
 STATIC BOOLEAN              mChanged;
 STATIC BOOLEAN              mReady;
 STATIC BOOLEAN              mBusy;
@@ -644,8 +650,13 @@ Submit (IN CONST O1_UFS_REQUEST *Request, OUT O1_UFS_COMPLETION *Completion)
                                      Descriptor, O1_UFS_UTRD_BYTES, mUcd, EFI_PAGE_SIZE);
   if (Validation != O1_UFS_VALID) { return EFI_INVALID_PARAMETER; }
   if (Bytes != 0) {
-    SetMem (mData, Bytes, 0xCC);
-    WriteBackInvalidateDataCacheRange (mData, ALIGN_VALUE (Bytes, EFI_PAGE_SIZE));
+    if (O1UfsIsWriteRequest (Request)) {
+      /* Caller already copied write payload into mData; clean cache to PoC before DMA */
+      WriteBackDataCacheRange (mData, ALIGN_VALUE (Bytes, EFI_PAGE_SIZE));
+    } else {
+      SetMem (mData, Bytes, 0xCC);
+      WriteBackInvalidateDataCacheRange (mData, ALIGN_VALUE (Bytes, EFI_PAGE_SIZE));
+    }
   }
   WriteBackInvalidateDataCacheRange (mUcd, EFI_PAGE_SIZE);
   WriteBackInvalidateDataCacheRange (mList, EFI_PAGE_SIZE);
@@ -664,7 +675,9 @@ Submit (IN CONST O1_UFS_REQUEST *Request, OUT O1_UFS_COMPLETION *Completion)
       ArmDataSynchronizationBarrier ();
       InvalidateDataCacheRange (mList, EFI_PAGE_SIZE);
       InvalidateDataCacheRange (mUcd, EFI_PAGE_SIZE);
-      if (Bytes != 0) { InvalidateDataCacheRange (mData, ALIGN_VALUE (Bytes, EFI_PAGE_SIZE)); }
+      if (Bytes != 0 && !O1UfsIsWriteRequest (Request)) {
+        InvalidateDataCacheRange (mData, ALIGN_VALUE (Bytes, EFI_PAGE_SIZE));
+      }
       ArmDataSynchronizationBarrier ();
       Validation = O1UfsVerifyUtrd (Request, mUcdPa, Descriptor, O1_UFS_UTRD_BYTES,
                                    mUcd + O1_UFS_RESPONSE_OFFSET, O1_UFS_UPIU_BYTES, Completion);
@@ -761,6 +774,138 @@ ReadRequest (IN EFI_LBA Lba, IN UINT32 Blocks, OUT O1_UFS_COMPLETION *Completion
 
 STATIC
 EFI_STATUS
+WriteRequest (IN EFI_LBA Lba, IN UINT32 Blocks, OUT O1_UFS_COMPLETION *Completion)
+{
+  O1_UFS_REQUEST Request;
+  O1_UFS_VALIDATION V;
+
+  ZeroMem (Completion, sizeof (*Completion));
+  V = O1UfsPrepareWrite (
+        O1_UFS_SCSI_LUN,
+        mTag,
+        Lba,
+        Blocks,
+        mMedia.LastBlock,
+        mMedia.BlockSize,
+        mEspWriteEnabled ? 1U : 0U,
+        mEspWriteStartLba,
+        mEspWriteEndLba,
+        &Request
+        );
+  if (V == O1_UFS_WRITE_PROTECTED) { return EFI_WRITE_PROTECTED; }
+  if (V != O1_UFS_VALID) { return EFI_INVALID_PARAMETER; }
+  return Submit (&Request, Completion);
+}
+
+STATIC
+EFI_STATUS
+SyncCacheRequest (OUT O1_UFS_COMPLETION *Completion)
+{
+  O1_UFS_REQUEST Request;
+
+  ZeroMem (Completion, sizeof (*Completion));
+  if (O1UfsPrepareSyncCache10 (O1_UFS_SCSI_LUN, mTag, &Request) != O1_UFS_VALID) {
+    return EFI_INVALID_PARAMETER;
+  }
+  return Submit (&Request, Completion);
+}
+
+STATIC
+VOID
+DiscoverEspWriteWindow (
+  VOID
+  )
+{
+  UINT8              Lba1Hdr[512];
+  UINT64             FirstUsable = 0ULL;
+  UINT64             LastUsable  = 0ULL;
+  UINT64             EntryLba    = 0ULL;
+  UINT32             EntryCount  = 0U;
+  UINT32             EntrySize   = 0U;
+  UINT32             EntryCrc    = 0U;
+  UINT64             TotalBytes;
+  UINT32             EntryBlocks;
+  UINT64             EspStart    = 0ULL;
+  UINT64             EspEnd      = 0ULL;
+  O1_UFS_COMPLETION  Completion;
+  EFI_STATUS         Status;
+  CHAR8              Line[256];
+
+  mEspWriteEnabled  = FALSE;
+  mEspWriteStartLba = 0ULL;
+  mEspWriteEndLba   = 0ULL;
+
+  /* Caller just verified LBA 1 ("EFI PART") is currently in mData */
+  CopyMem (Lba1Hdr, mData, sizeof (Lba1Hdr));
+  if (!O1UfsVerifyGptHeader (
+         Lba1Hdr,
+         mMedia.BlockSize,
+         mMedia.LastBlock,
+         &FirstUsable,
+         &LastUsable,
+         &EntryLba,
+         &EntryCount,
+         &EntrySize,
+         &EntryCrc
+         ))
+  {
+    LogMessage ("O1UFS: GPT header CRC/bounds check failed; keeping BlockIo strictly read-only\r\n");
+    return;
+  }
+
+  TotalBytes  = (UINT64)EntryCount * (UINT64)EntrySize;
+  EntryBlocks = (UINT32)((TotalBytes + mMedia.BlockSize - 1ULL) / mMedia.BlockSize);
+  if ((EntryBlocks == 0U) || ((UINT64)EntryBlocks * mMedia.BlockSize > O1_UFS_MAX_DATA_BYTES)) {
+    LogMessage ("O1UFS: GPT entry array too large; keeping BlockIo strictly read-only\r\n");
+    return;
+  }
+
+  Status = ReadRequest (EntryLba, EntryBlocks, &Completion);
+  if (EFI_ERROR (Status)) {
+    LogMessage ("O1UFS: Failed reading GPT entries; keeping BlockIo strictly read-only\r\n");
+    return;
+  }
+
+  if (!O1UfsFindUniqueEspInGpt (
+         mData,
+         EntryCount,
+         EntrySize,
+         EntryCrc,
+         mMedia.BlockSize,
+         FirstUsable,
+         LastUsable,
+         mMedia.LastBlock,
+         &EspStart,
+         &EspEnd
+         ))
+  {
+    LogMessage ("O1UFS: Unique verified ESP partition not found in GPT; keeping BlockIo strictly read-only\r\n");
+    return;
+  }
+
+  Status = ReadRequest (EspStart, 1U, &Completion);
+  if (EFI_ERROR (Status) || !O1UfsIsValidFatBootSector (mData, mMedia.BlockSize)) {
+    LogMessage ("O1UFS: Candidate ESP first sector is not a valid FAT boot sector; keeping BlockIo strictly read-only\r\n");
+    return;
+  }
+
+  mEspWriteStartLba = EspStart;
+  mEspWriteEndLba   = EspEnd;
+  mEspWriteEnabled  = TRUE;
+  mMedia.ReadOnly   = FALSE;
+  AsciiSPrint (
+    Line,
+    sizeof (Line),
+    "O1UFS: ESP-only write window armed [%Lx .. %Lx] (%Lu MiB); all other LBAs hard write-protected\r\n",
+    mEspWriteStartLba,
+    mEspWriteEndLba,
+    ((mEspWriteEndLba - mEspWriteStartLba + 1ULL) * (UINT64)mMedia.BlockSize) >> 20
+    );
+  LogMessage (Line);
+}
+
+STATIC
+EFI_STATUS
 EFIAPI
 UfsReset (IN EFI_BLOCK_IO_PROTOCOL *This, IN BOOLEAN ExtendedVerification)
 {
@@ -853,12 +998,74 @@ UfsWrite (
   IN UINTN BufferSize, IN VOID *Buffer
   )
 {
-  (VOID)This;
-  (VOID)MediaId;
-  (VOID)Lba;
-  (VOID)BufferSize;
-  (VOID)Buffer;
-  return EFI_WRITE_PROTECTED;
+  EFI_STATUS        Status;
+  EFI_STATUS        Release;
+  O1_UFS_COMPLETION Completion;
+  EFI_TPL           OldTpl;
+  UINTN             Blocks;
+  UINT32            ChunkBlocks;
+  UINTN             Bytes;
+  CONST UINT8       *Input = Buffer;
+  CHAR8             Line[192];
+
+  if (This == NULL || This->Media != &mMedia) { return EFI_INVALID_PARAMETER; }
+  if (MediaId != mMedia.MediaId) { return EFI_MEDIA_CHANGED; }
+  if (!mReady || mExited || mQuarantined || !mMedia.MediaPresent) { return EFI_NOT_READY; }
+  if (BufferSize == 0) { return EFI_SUCCESS; }
+  if (Buffer == NULL) { return EFI_INVALID_PARAMETER; }
+  if (BufferSize % mMedia.BlockSize != 0) { return EFI_BAD_BUFFER_SIZE; }
+  Blocks = BufferSize / mMedia.BlockSize;
+  if (Lba > mMedia.LastBlock || Blocks - 1 > mMedia.LastBlock - Lba ||
+      (UINTN)Buffer > MAX_UINTN - BufferSize ||
+      ((UINT64)(UINTN)Buffer < mAllocation + O1_UFS_DMA_BYTES &&
+       mAllocation < (UINT64)(UINTN)Buffer + BufferSize)) { return EFI_INVALID_PARAMETER; }
+
+  /* First-layer hard guardrail: strictly reject any write touching outside [mEspWriteStartLba, mEspWriteEndLba] */
+  if (!mEspWriteEnabled ||
+      Lba < mEspWriteStartLba ||
+      Lba > mEspWriteEndLba ||
+      (UINT64)(Blocks - 1) > (mEspWriteEndLba - Lba))
+  {
+    AsciiSPrint (Line, sizeof (Line),
+        "O1UFS: BLOCKED out-of-ESP write LBA=%Lx blocks=%Lu (allowed=[%Lx..%Lx])\r\n",
+        (UINT64)Lba, (UINT64)Blocks, mEspWriteStartLba, mEspWriteEndLba);
+    LogMessage (Line);
+    return EFI_WRITE_PROTECTED;
+  }
+
+  if (ArmReadMpidr () != mBootMpidr) { return EFI_UNSUPPORTED; }
+  OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
+  if (mBusy) {
+    gBS->RestoreTPL (OldTpl);
+    return EFI_NOT_READY;
+  }
+  mBusy = TRUE;
+  MarkDma (1);
+  Status = EFI_SUCCESS;
+  while (Blocks != 0) {
+    ChunkBlocks = (UINT32)MIN (Blocks, O1_UFS_MAX_DATA_BYTES / mMedia.BlockSize);
+    Bytes = (UINTN)ChunkBlocks * mMedia.BlockSize;
+    CopyMem (mData, Input, Bytes);
+    Status = WriteRequest (Lba, ChunkBlocks, &Completion);
+    if (EFI_ERROR (Status)) { break; }
+    Input += Bytes;
+    Lba += ChunkBlocks;
+    Blocks -= ChunkBlocks;
+    mWriteBytes += Bytes;
+    mWrittenSinceFlush = TRUE;
+  }
+  if (EFI_ERROR (Status) && Status != EFI_WRITE_PROTECTED && !mQuarantined) {
+    Release = ReleaseLists ();
+    if (EFI_ERROR (Release)) { Quarantine ("failed write release unresolved"); }
+    mMedia.MediaPresent = FALSE;
+  }
+  mBusy = FALSE;
+  if (mQuarantined) { HaltQuarantined (); }
+  gBS->RestoreTPL (OldTpl);
+  AsciiSPrint (Line, sizeof (Line), "O1UFS: WriteBlocks bytes=%Lu status=%Lx total_write=%Lu\r\n",
+      (UINT64)BufferSize, (UINT64)Status, mWriteBytes);
+  LogMessage (Line);
+  return Status;
 }
 
 STATIC
@@ -866,10 +1073,30 @@ EFI_STATUS
 EFIAPI
 UfsFlush (IN EFI_BLOCK_IO_PROTOCOL *This)
 {
+  EFI_STATUS        Status;
+  O1_UFS_COMPLETION Completion;
+  EFI_TPL           OldTpl;
+
   if (This == NULL || This->Media != &mMedia) { return EFI_INVALID_PARAMETER; }
-  if (mBusy || mOutstanding || mTaskOutstanding || mQuarantined) { return EFI_NOT_READY; }
-  // There are no medium writes to flush. This does not promise bus coherence.
-  return EFI_SUCCESS;
+  if (!mReady || mExited || mBusy || mOutstanding || mTaskOutstanding || mQuarantined) { return EFI_NOT_READY; }
+  if (!mWrittenSinceFlush) { return EFI_SUCCESS; }
+  if (ArmReadMpidr () != mBootMpidr) { return EFI_UNSUPPORTED; }
+
+  OldTpl = gBS->RaiseTPL (TPL_NOTIFY);
+  if (mBusy) {
+    gBS->RestoreTPL (OldTpl);
+    return EFI_NOT_READY;
+  }
+  mBusy = TRUE;
+  MarkDma (1);
+  Status = SyncCacheRequest (&Completion);
+  if (!EFI_ERROR (Status)) {
+    mWrittenSinceFlush = FALSE;
+  }
+  mBusy = FALSE;
+  if (mQuarantined) { HaltQuarantined (); }
+  gBS->RestoreTPL (OldTpl);
+  return Status;
 }
 
 STATIC EFI_BLOCK_IO_PROTOCOL mBlockIo = {
@@ -1008,8 +1235,8 @@ ExitBootServices (IN EFI_EVENT Event, IN VOID *Context)
     WindowsControllerHandoff ();
   }
   mExited = TRUE;
-  AsciiSPrint (Line, sizeof (Line), "O1UFS: EBS commands=%Lu readbytes=%Lu release=%Lx readonly=1\r\n",
-      mCommands, mReadBytes, (UINT64)Status);
+  AsciiSPrint (Line, sizeof (Line), "O1UFS: EBS commands=%Lu readbytes=%Lu writebytes=%Lu release=%Lx esp_rw=%u\r\n",
+      mCommands, mReadBytes, mWriteBytes, (UINT64)Status, mEspWriteEnabled ? 1U : 0U);
   LogMessage (Line);
 }
 
@@ -1079,7 +1306,8 @@ StartReadOnly (IN VOID *Fdt, IN INT32 Node)
       goto Failed;
     }
   }
-  LogMessage ("O1UFS: real READ LBA1 GPT signature verified; full GPT/CRC qualification belongs to ESP adapter\r\n");
+  LogMessage ("O1UFS: real READ LBA1 GPT signature verified; discovering unique ESP write window\r\n");
+  DiscoverEspWriteWindow ();
   Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ExitBootServices, NULL,
                               &gEfiEventExitBootServicesGuid, &mExitEvent);
   if (EFI_ERROR (Status)) { goto Failed; }
