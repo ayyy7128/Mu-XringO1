@@ -324,19 +324,41 @@ inspect_slots() {
   return 0
 }
 
-# HTTP 下载工具封装（优先 curl，回退 wget）
+# HTTP 下载工具封装（兼容 curl / wget / KernelSU & APatch & Magisk 内置 busybox wget）
 http_get_file() {
   URL="$1"
   OUT="$2"
   rm -f "$OUT"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 12 --max-time 90 -A "O1-KSU-UEFI-Updater/2.1" -o "$OUT" "$URL" 2>/dev/null
-    return $?
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -T 20 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null
+    CA_ARG=""
+    if [ -d /apex/com.android.conscrypt/cacerts ]; then
+      CA_ARG="--capath /apex/com.android.conscrypt/cacerts"
+    elif [ -d /system/etc/security/cacerts ]; then
+      CA_ARG="--capath /system/etc/security/cacerts"
+    fi
+    # shellcheck disable=SC2086
+    if curl -fsSL $CA_ARG --connect-timeout 12 --max-time 90 -A "O1-KSU-UEFI-Updater/2.1" -o "$OUT" "$URL" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    if wget -q -T 25 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  for BB in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
+    if [ -x "$BB" ]; then
+      if "$BB" wget -q -T 12 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null; then
+        return 0
+      fi
+      return 1
+    fi
+  done
+  if command -v busybox >/dev/null 2>&1; then
+    busybox wget -q -T 12 -U "O1-KSU-UEFI-Updater/2.1" -O "$OUT" "$URL" 2>/dev/null
     return $?
   fi
-  err "系统缺少 curl 与 wget，无法联网下载。"
+  err "系统缺少 curl / wget / busybox wget，无法联网下载。"
   return 127
 }
 
