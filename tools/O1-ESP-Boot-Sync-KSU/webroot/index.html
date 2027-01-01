@@ -207,8 +207,9 @@ pre.log {
       <h2 class="card-title">3. 同步 Android Boot 到 ESP</h2>
       <span class="pill pill-muted" id="pillBoot">检测中</span>
     </div>
-    <p class="desc" id="txtBootDesc">将当前活动槽位的 Android 内核镜像原子写入 ESP:\EFI\Android\boot.img，供 UEFI 菜单直接启动 Android（自动拦截 UEFI 镜像防误覆盖）。</p>
-    <div class="mono" id="txtBootSha" style="margin-bottom:12px;"></div>
+    <p class="desc" id="txtBootDesc">每次开机自动校验当前启动槽 boot 与 ESP 备份是否一致，不一致时自动替换（防跨版本切槽 OTA 更新后 UEFI 无法启动安卓；自动拦截 UEFI 镜像防误覆盖）。</p>
+    <div class="mono" id="txtBootSha" style="margin-bottom:8px;"></div>
+    <div class="mono" id="txtBootAuto" style="margin-bottom:12px;opacity:.85;"></div>
     <button class="btn btn-primary" id="btnSyncBoot" onclick="runSyncBoot()">立即同步 Boot 到 ESP</button>
   </div>
 
@@ -493,6 +494,12 @@ function renderStatus(st, ins) {
   if (st.active_boot_sha256) shaLines.push(`活动槽 boot${st.slot}: ${st.active_boot_sha256.slice(0, 20)}…`);
   if (st.esp_boot_sha256) shaLines.push(`ESP boot.img: ${st.esp_boot_sha256.slice(0, 20)}…`);
   document.getElementById("txtBootSha").textContent = shaLines.join("  |  ");
+  const autoEl = document.getElementById("txtBootAuto");
+  if (autoEl) {
+    autoEl.textContent = st.auto_sync_msg
+      ? `最近校验 (${st.auto_sync_time || "-"}): ${st.auto_sync_msg}`
+      : "已开启开机自动校验：每次进入 Android 会自动比对并按需替换 ESP boot.img";
+  }
 
   if (st.boot_state === "synced") setPill("pillBoot", "pill-ok", "已同步 ✓");
   else if (st.boot_state === "outdated") setPill("pillBoot", "pill-warn", "需重新同步");

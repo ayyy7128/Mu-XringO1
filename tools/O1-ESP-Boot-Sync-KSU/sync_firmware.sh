@@ -314,7 +314,14 @@ cmd_status() {
     BOOT_MSG="未检测到可挂载的 ESP 分区"
   fi
 
-  printf '{"device":"%s","model":"%s","slot":"%s","esp_found":%s,"esp_dev":"%s","boot_state":"%s","boot_msg":"%s","active_is_android":%s,"active_boot_sha256":"%s","esp_boot_sha256":"%s","default_os":"%s","default_os_custom":%s,"supported_os":%s,"request":%s,"done":%s}\n' \
+  AUTO_SYNC_TIME=""
+  AUTO_SYNC_MSG=""
+  if [ -f "/data/adb/o1_boot_sync_last.txt" ]; then
+    AUTO_SYNC_TIME="$(sed -n 's/^time=//p' /data/adb/o1_boot_sync_last.txt 2>/dev/null | head -n 1 | tr -d '\r\n')"
+    AUTO_SYNC_MSG="$(sed -n 's/^msg=//p' /data/adb/o1_boot_sync_last.txt 2>/dev/null | head -n 1 | tr -d '\r\n')"
+  fi
+
+  printf '{"device":"%s","model":"%s","slot":"%s","esp_found":%s,"esp_dev":"%s","boot_state":"%s","boot_msg":"%s","active_is_android":%s,"active_boot_sha256":"%s","esp_boot_sha256":"%s","auto_sync_time":"%s","auto_sync_msg":"%s","default_os":"%s","default_os_custom":%s,"supported_os":%s,"request":%s,"done":%s}\n' \
     "$(json_esc "$DEV_CODE")" \
     "$(json_esc "$DEV_MODEL")" \
     "$(json_esc "$SLOT")" \
@@ -325,6 +332,8 @@ cmd_status() {
     "$([ "$ACTIVE_IS_ANDROID" -eq 1 ] && echo true || echo false)" \
     "$(json_esc "$ACTIVE_BOOT_SHA")" \
     "$(json_esc "$ESP_BOOT_SHA")" \
+    "$(json_esc "$AUTO_SYNC_TIME")" \
+    "$(json_esc "$AUTO_SYNC_MSG")" \
     "$(json_esc "$DEFAULT_OS")" \
     "$([ "$DEFAULT_OS_CUSTOM" -eq 1 ] && echo true || echo false)" \
     "$SUP_OS_JSON" \

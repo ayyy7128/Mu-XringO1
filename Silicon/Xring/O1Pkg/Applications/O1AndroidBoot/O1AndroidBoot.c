@@ -1270,6 +1270,124 @@ AppendMissingCmdlineTokens (
   }
 }
 
+typedef struct {
+  CHAR8  BootFp[128];
+  CHAR8  VndrFp[128];
+  CHAR8  InitFp[128];
+} O1_VBMETA_FPS;
+
+STATIC
+BOOLEAN
+ExtractAvbProp (
+  IN  CONST UINT8  *AvbBuf,
+  IN  UINTN        AvbLen,
+  IN  CONST CHAR8  *Key,
+  OUT CHAR8        *OutVal,
+  IN  UINTN        OutCap
+  )
+{
+  UINT64  AuthSz;
+  UINT64  AuxSz;
+  UINT64  DescOff;
+  UINT64  DescSz;
+  UINTN   KeyLen;
+  UINTN   Pos;
+  CONST UINT8  *Descs;
+
+  if ((AvbBuf == NULL) || (AvbLen < 256U) || (CompareMem (AvbBuf, "AVB0", 4) != 0) || (OutCap < 2U)) {
+    return FALSE;
+  }
+  AuthSz  = ReadBe64 (AvbBuf + 12);
+  AuxSz   = ReadBe64 (AvbBuf + 20);
+  DescOff = ReadBe64 (AvbBuf + 96);
+  DescSz  = ReadBe64 (AvbBuf + 104);
+  if ((AuthSz > AvbLen) || (AuxSz > AvbLen) || ((256ULL + AuthSz + AuxSz) > (UINT64)AvbLen) ||
+      (DescOff > AuxSz) || (DescSz > (AuxSz - DescOff)))
+  {
+    return FALSE;
+  }
+  Descs  = AvbBuf + 256U + (UINTN)AuthSz + (UINTN)DescOff;
+  KeyLen = AsciiStrLen (Key);
+  Pos    = 0;
+  while (Pos + 16U <= (UINTN)DescSz) {
+    UINT64  Tag    = ReadBe64 (Descs + Pos);
+    UINT64  NBytes = ReadBe64 (Descs + Pos + 8U);
+    if ((NBytes > (UINT64)((UINTN)DescSz - Pos - 16U)) || ((NBytes & 7ULL) != 0ULL)) {
+      break;
+    }
+    if ((Tag == 0ULL) && (NBytes >= 16ULL)) {
+      CONST UINT8  *Body = Descs + Pos + 16U;
+      UINT64       KLen  = ReadBe64 (Body);
+      UINT64       VLen  = ReadBe64 (Body + 8U);
+      if ((KLen == (UINT64)KeyLen) && (VLen > 0ULL) && ((16ULL + KLen + 1ULL + VLen) <= NBytes) &&
+          (CompareMem (Body + 16U, Key, KeyLen) == 0))
+      {
+        UINTN  CopyLen = ((UINTN)VLen < (OutCap - 1U)) ? (UINTN)VLen : (OutCap - 1U);
+        CopyMem (OutVal, Body + 16U + KeyLen + 1U, CopyLen);
+        OutVal[CopyLen] = '\0';
+        return TRUE;
+      }
+    }
+    Pos += 16U + (UINTN)NBytes;
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+ExtractAvbFooterProp (
+  IN  EFI_BLOCK_IO_PROTOCOL  *Bio,
+  IN  CONST O1_GPT_PART      *Part OPTIONAL,
+  IN  EFI_FILE_PROTOCOL      *File OPTIONAL,
+  IN  CONST CHAR8            *Key,
+  OUT CHAR8                  *OutVal,
+  IN  UINTN                  OutCap
+  )
+{
+  UINT8       Footer[64];
+  UINT64      TotalSz = 0;
+  UINT64      VbOff;
+  UINT64      VbSz;
+  UINT8       *AvbBuf;
+  EFI_STATUS  Status;
+  BOOLEAN     Ok;
+
+  OutVal[0] = '\0';
+  if (File != NULL) {
+    Status = File->SetPosition (File, 0xFFFFFFFFFFFFFFFFULL);
+    if (EFI_ERROR (Status) || EFI_ERROR (File->GetPosition (File, &TotalSz)) || (TotalSz < 64ULL)) {
+      return FALSE;
+    }
+    Status = ReadFileAt (File, TotalSz - 64ULL, 64U, Footer);
+  } else if ((Bio != NULL) && (Part != NULL) && Part->Found) {
+    TotalSz = (Part->LastLba - Part->FirstLba + 1ULL) * 4096ULL;
+    if (TotalSz < 64ULL) {
+      return FALSE;
+    }
+    Status = ReadPartAligned (Bio, Part, TotalSz - 64ULL, 64U, Footer);
+  } else {
+    return FALSE;
+  }
+  if (EFI_ERROR (Status) || (CompareMem (Footer, "AVBf", 4) != 0)) {
+    return FALSE;
+  }
+  VbOff = ReadBe64 (Footer + 20);
+  VbSz  = ReadBe64 (Footer + 28);
+  if ((VbSz < 256ULL) || (VbSz > 65536ULL) || (VbOff > TotalSz) || (VbSz > (TotalSz - VbOff))) {
+    return FALSE;
+  }
+  AvbBuf = AllocatePool ((UINTN)VbSz);
+  if (AvbBuf == NULL) {
+    return FALSE;
+  }
+  Status = (File != NULL)
+    ? ReadFileAt (File, VbOff, (UINTN)VbSz, AvbBuf)
+    : ReadPartAligned (Bio, Part, VbOff, (UINTN)VbSz, AvbBuf);
+  Ok = (!EFI_ERROR (Status)) && ExtractAvbProp (AvbBuf, (UINTN)VbSz, Key, OutVal, OutCap);
+  FreePool (AvbBuf);
+  return Ok;
+}
+
 STATIC
 BOOLEAN
 HashOneAvbPartition (
@@ -1277,7 +1395,8 @@ HashOneAvbPartition (
   IN     CONST O1_GPT_PART      *Part,
   IN OUT O1_SHA256_CTX          *Sha,
   IN OUT UINT64                 *TotalSize,
-  OUT    UINT32                 *OutFlags OPTIONAL
+  OUT    UINT32                 *OutFlags OPTIONAL,
+  OUT    O1_VBMETA_FPS          *OutFps OPTIONAL
   )
 {
   UINT8       Hdr[256];
@@ -1313,9 +1432,130 @@ HashOneAvbPartition (
   if (!EFI_ERROR (Status)) {
     O1Sha256Update (Sha, Buf, (UINTN)ImgSz);
     *TotalSize += ImgSz;
+    if (OutFps != NULL) {
+      (VOID)ExtractAvbProp (Buf, (UINTN)ImgSz, "com.android.build.boot.fingerprint", OutFps->BootFp, sizeof (OutFps->BootFp));
+      (VOID)ExtractAvbProp (Buf, (UINTN)ImgSz, "com.android.build.vendor_boot.fingerprint", OutFps->VndrFp, sizeof (OutFps->VndrFp));
+      (VOID)ExtractAvbProp (Buf, (UINTN)ImgSz, "com.android.build.init_boot.fingerprint", OutFps->InitFp, sizeof (OutFps->InitFp));
+    }
   }
   FreePool (Buf);
   return !EFI_ERROR (Status);
+}
+
+STATIC
+BOOLEAN
+TryParseBootconfigAtEnd (
+  IN  UINT64  WindowStart,
+  IN  UINT64  RdEnd,
+  IN  BOOLEAN RequireAndroidBoot,
+  OUT CHAR8   **OutText,
+  OUT UINTN   *OutTextLen,
+  OUT UINTN   *OutTextCap
+  )
+{
+  CONST UINT8  *Tail;
+  UINT32       BcSize;
+  UINT32       BcCsum;
+  UINT32       CalcCsum;
+  CONST UINT8  *BcData;
+  UINT32       Idx;
+  CHAR8        *Copy;
+  UINTN        ActualLen;
+
+  if ((RdEnd <= WindowStart) || ((RdEnd - WindowStart) < BOOTCONFIG_TRAILER_LEN)) {
+    return FALSE;
+  }
+  Tail = (CONST UINT8 *)(UINTN)(RdEnd - BOOTCONFIG_TRAILER_LEN);
+  if (CompareMem (Tail + 8, "#BOOTCONFIG\n", BOOTCONFIG_MAGIC_LEN) != 0) {
+    return FALSE;
+  }
+  BcSize = ReadLe32 (Tail + 0);
+  BcCsum = ReadLe32 (Tail + 4);
+  if ((BcSize == 0) || (BcSize > 65536U) || ((UINT64)BcSize > (RdEnd - WindowStart - BOOTCONFIG_TRAILER_LEN))) {
+    return FALSE;
+  }
+  BcData   = (CONST UINT8 *)(UINTN)(RdEnd - BOOTCONFIG_TRAILER_LEN - BcSize);
+  CalcCsum = 0;
+  for (Idx = 0; Idx < BcSize; Idx++) {
+    CalcCsum += (UINT32)BcData[Idx];
+  }
+  if (CalcCsum != BcCsum) {
+    if (!RequireAndroidBoot) {
+      Print (L"[WARN] Live bootconfig checksum mismatch (%08x != %08x), ignoring\n", CalcCsum, BcCsum);
+    }
+    return FALSE;
+  }
+
+  ActualLen = BcSize;
+  while ((ActualLen > 0) && (BcData[ActualLen - 1] == 0)) {
+    ActualLen--;
+  }
+  if (RequireAndroidBoot) {
+    BOOLEAN  HasKey = FALSE;
+    UINTN    Pos;
+    for (Pos = 0; Pos + 12U <= ActualLen; Pos++) {
+      if (CompareMem (BcData + Pos, "androidboot.", 12U) == 0) {
+        HasKey = TRUE;
+        break;
+      }
+    }
+    if (!HasKey) {
+      return FALSE;
+    }
+  }
+
+  Copy = AllocateZeroPool (ActualLen + 4096U);
+  if (Copy == NULL) {
+    return FALSE;
+  }
+  CopyMem (Copy, BcData, ActualLen);
+  *OutText    = Copy;
+  *OutTextLen = ActualLen;
+  *OutTextCap = ActualLen + 4096U;
+  return TRUE;
+}
+
+STATIC
+BOOLEAN
+ExtractBootargsKeyValue (
+  IN  CONST CHAR8  *Bootargs,
+  IN  UINTN        BootargsLen,
+  IN  CONST CHAR8  *Prefix,
+  OUT CHAR8        *OutVal,
+  IN  UINTN        OutCap
+  )
+{
+  UINTN  PfxLen;
+  UINTN  Pos;
+
+  if ((Bootargs == NULL) || (Prefix == NULL) || (OutVal == NULL) || (OutCap < 2U)) {
+    return FALSE;
+  }
+  PfxLen = AsciiStrLen (Prefix);
+  Pos    = 0;
+  while (Pos < BootargsLen && Bootargs[Pos] != '\0') {
+    while (Pos < BootargsLen && (Bootargs[Pos] == ' ' || Bootargs[Pos] == '\t')) {
+      Pos++;
+    }
+    if (Pos >= BootargsLen || Bootargs[Pos] == '\0') {
+      break;
+    }
+    UINTN  Start = Pos;
+    while (Pos < BootargsLen && Bootargs[Pos] != '\0' && Bootargs[Pos] != ' ' && Bootargs[Pos] != '\t') {
+      Pos++;
+    }
+    UINTN  TokLen = Pos - Start;
+    if ((TokLen > PfxLen) && (CompareMem (Bootargs + Start, Prefix, PfxLen) == 0)) {
+      UINTN  VLen = TokLen - PfxLen;
+      if (VLen >= OutCap) {
+        VLen = OutCap - 1U;
+      }
+      CopyMem (OutVal, Bootargs + Start + PfxLen, VLen);
+      OutVal[VLen] = '\0';
+      return TRUE;
+    }
+  }
+  return FALSE;
 }
 
 STATIC
@@ -1332,73 +1572,46 @@ ExtractLiveBootconfig (
   CONST UINT8  *PropEnd;
   INT32        LenStart = 0;
   INT32        LenEnd   = 0;
-  UINT64       RdStart;
-  UINT64       RdEnd;
-  CONST UINT8  *Tail;
-  UINT32       BcSize;
-  UINT32       BcCsum;
-  UINT32       CalcCsum;
-  CONST UINT8  *BcData;
-  UINT32       Idx;
-  CHAR8        *Copy;
-  UINTN        ActualLen;
+  UINT64       RdStart  = 0ULL;
+  UINT64       RdEnd    = 0ULL;
+  UINT64       ScanAddr;
 
   *OutText    = NULL;
   *OutTextLen = 0;
   *OutTextCap = 0;
 
   ChosenOff = FdtSubnodeOffset (LiveFdt, 0, "chosen");
-  if (ChosenOff < 0) {
-    return FALSE;
-  }
-  PropStart = FdtGetProp (LiveFdt, ChosenOff, "linux,initrd-start", &LenStart);
-  PropEnd   = FdtGetProp (LiveFdt, ChosenOff, "linux,initrd-end", &LenEnd);
-  if ((PropStart == NULL) || (PropEnd == NULL)) {
-    return FALSE;
-  }
-  RdStart = ReadBeAddr (PropStart, LenStart);
-  RdEnd   = ReadBeAddr (PropEnd, LenEnd);
-  /* Only dereference live ABL initrd if it lies inside our mapped Boot Initrd window (0x0A000000..0x0C000000) */
-  if ((RdStart < 0x00A000000ULL) || (RdEnd > 0x00C000000ULL) || (RdEnd <= RdStart) ||
-      ((RdEnd - RdStart) < BOOTCONFIG_TRAILER_LEN))
-  {
-    return FALSE;
+  if (ChosenOff >= 0) {
+    PropStart = FdtGetProp (LiveFdt, ChosenOff, "linux,initrd-start", &LenStart);
+    PropEnd   = FdtGetProp (LiveFdt, ChosenOff, "linux,initrd-end", &LenEnd);
+    if ((PropStart != NULL) && (PropEnd != NULL)) {
+      RdStart = ReadBeAddr (PropStart, LenStart);
+      RdEnd   = ReadBeAddr (PropEnd, LenEnd);
+      /* Priority 1: Exact ABL initrd bounds inside mapped Boot Initrd window (0x0A000000..0x0C000000) */
+      if ((RdStart >= 0x00A000000ULL) && (RdEnd <= 0x00C000000ULL) &&
+          TryParseBootconfigAtEnd (RdStart, RdEnd, FALSE, OutText, OutTextLen, OutTextCap))
+      {
+        return TRUE;
+      }
+    }
   }
 
-  Tail = (CONST UINT8 *)(UINTN)(RdEnd - BOOTCONFIG_TRAILER_LEN);
-  if (CompareMem (Tail + 8, "#BOOTCONFIG\n", BOOTCONFIG_MAGIC_LEN) != 0) {
-    return FALSE;
-  }
-  BcSize = ReadLe32 (Tail + 0);
-  BcCsum = ReadLe32 (Tail + 4);
-  if ((BcSize == 0) || (BcSize > 65536U) || ((UINT64)BcSize > (RdEnd - RdStart - BOOTCONFIG_TRAILER_LEN))) {
-    return FALSE;
-  }
-
-  BcData   = (CONST UINT8 *)(UINTN)(RdEnd - BOOTCONFIG_TRAILER_LEN - BcSize);
-  CalcCsum = 0;
-  for (Idx = 0; Idx < BcSize; Idx++) {
-    CalcCsum += (UINT32)BcData[Idx];
-  }
-  if (CalcCsum != BcCsum) {
-    Print (L"[WARN] Live bootconfig checksum mismatch (%08x != %08x), ignoring\n", CalcCsum, BcCsum);
-    return FALSE;
+  /* Priority 2 (HyperOS 4.0.6 / Android 17 fallback): scan mapped Boot Initrd window
+   * [0x0A200000, 0x0C000000) for verified #BOOTCONFIG\n trailer + 32-bit checksum. */
+  for (ScanAddr = 0x00A200000ULL + 8ULL; ScanAddr + BOOTCONFIG_MAGIC_LEN <= 0x00C000000ULL; ScanAddr += 4ULL) {
+    CONST UINT8  *P = (CONST UINT8 *)(UINTN)ScanAddr;
+    if ((P[0] == '#') && (P[1] == 'B') && (CompareMem (P, "#BOOTCONFIG\n", BOOTCONFIG_MAGIC_LEN) == 0)) {
+      UINT64  CandEnd = ScanAddr + BOOTCONFIG_MAGIC_LEN;
+      if (TryParseBootconfigAtEnd (0x00A000000ULL, CandEnd, TRUE, OutText, OutTextLen, OutTextCap)) {
+        Print (L"      [INFO] Recovered live bootconfig via Boot Initrd scan @ 0x%lx (%u B)\n",
+               CandEnd, (UINT32)(*OutTextLen));
+        return TRUE;
+      }
+    }
   }
 
-  ActualLen = BcSize;
-  while ((ActualLen > 0) && (BcData[ActualLen - 1] == 0)) {
-    ActualLen--;
-  }
-
-  Copy = AllocateZeroPool (ActualLen + 1024U);
-  if (Copy == NULL) {
-    return FALSE;
-  }
-  CopyMem (Copy, BcData, ActualLen);
-  *OutText    = Copy;
-  *OutTextLen = ActualLen;
-  *OutTextCap = ActualLen + 1024U;
-  return TRUE;
+  Print (L"      [WARN] Live bootconfig not found (chosen initrd=0x%lx..0x%lx)\n", RdStart, RdEnd);
+  return FALSE;
 }
 
 EFI_STATUS
@@ -1758,7 +1971,7 @@ O1AndroidBootMain (
 
   /* Reuse live ABL bootconfig extracted before slot detection, or fallback to vendor_boot_<slot> */
   if (!GotLiveBc) {
-    BcTextCap = (UINTN)VndrBcSz + 1024U;
+    BcTextCap = (UINTN)VndrBcSz + 4096U;
     BcText    = AllocateZeroPool (BcTextCap);
     if (BcText == NULL) {
       Status = EFI_OUT_OF_RESOURCES;
@@ -1779,6 +1992,11 @@ O1AndroidBootMain (
 
   SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.slot_suffix", SlotSuffixStr);
   if (!GotLiveBc) {
+    INT32        LiveChosenOff;
+    INT32        LiveBaLen = 0;
+    CONST CHAR8  *LiveBa   = NULL;
+    CHAR8        TmpVal[96];
+
     if (!RecoveryMode) {
       SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.force_normal_boot", "1");
     }
@@ -1786,6 +2004,40 @@ O1AndroidBootMain (
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.boot_devices", "soc/e1a40000.dwc_ufs");
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.verifiedbootstate", "orange");
     SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.device_state", "unlocked");
+    /* Android 17 / HyperOS 4.0.6+ required AVB & boot keys */
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.avb_version", "1.3");
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.device", "PARTUUID=00000000-0000-0000-0000-000000000000");
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.android_full_boot", "true");
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.secureboot", "1");
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.antirollback", "1");
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hidden_size_of_userdata", "0");
+    SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.kdump_size", "0");
+
+    /* Mirror hwid.* tokens from live ABL FDT /chosen/bootargs into androidboot.hw* */
+    LiveChosenOff = FdtSubnodeOffset (LiveFdt, 0, "chosen");
+    if (LiveChosenOff >= 0) {
+      LiveBa = FdtGetProp (LiveFdt, LiveChosenOff, "bootargs", &LiveBaLen);
+    }
+    if ((LiveBa != NULL) && (LiveBaLen > 0)) {
+      if (ExtractBootargsKeyValue (LiveBa, (UINTN)LiveBaLen, "hwid.hwid_value=", TmpVal, sizeof (TmpVal))) {
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hwid_value", TmpVal);
+      }
+      if (ExtractBootargsKeyValue (LiveBa, (UINTN)LiveBaLen, "hwid.project=", TmpVal, sizeof (TmpVal))) {
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hwproject", TmpVal);
+      }
+      if (ExtractBootargsKeyValue (LiveBa, (UINTN)LiveBaLen, "hwid.project_name=", TmpVal, sizeof (TmpVal))) {
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hwproductname", TmpVal);
+      }
+      if (ExtractBootargsKeyValue (LiveBa, (UINTN)LiveBaLen, "hwid.hwlevel=", TmpVal, sizeof (TmpVal))) {
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hwlevel", TmpVal);
+      }
+      if (ExtractBootargsKeyValue (LiveBa, (UINTN)LiveBaLen, "hwid.hwc=", TmpVal, sizeof (TmpVal))) {
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hwc", TmpVal);
+      }
+      if (ExtractBootargsKeyValue (LiveBa, (UINTN)LiveBaLen, "hwid.hwversion=", TmpVal, sizeof (TmpVal))) {
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.hwversion", TmpVal);
+      }
+    }
   }
   if (RecoveryMode) {
     /* Android GKI first_stage_init enters Recovery when force_normal_boot != 1 */
@@ -1793,44 +2045,111 @@ O1AndroidBootMain (
   }
 
   /* Patch vbmeta.digest / vbmeta.size / veritymode from Slot _a (prevent Slot _b vbmeta leak!) */
-  if (VbmetaA.Found) {
-    O1_SHA256_CTX  VbSha;
-    UINT64         VbTotalSz = 0;
-    UINT32         VbFlags   = 0;
+  {
+    O1_VBMETA_FPS  VbFps;
+    CHAR8          CurBootFp[128];
+    CHAR8          VndrFp[128];
+    CHAR8          InitFp[128];
+    BOOLEAN        VerMismatch = FALSE;
 
-    O1Sha256Init (&VbSha);
-    if (HashOneAvbPartition (Bio, &VbmetaA, &VbSha, &VbTotalSz, &VbFlags)) {
-      STATIC CONST CHAR8  Hex[] = "0123456789abcdef";
-      UINT8               Digest[32];
-      CHAR8               DigestStr[65];
-      CHAR8               SizeStr[24];
-      CONST CHAR8         *VerityMode;
-      UINT32              Di;
+    ZeroMem (&VbFps, sizeof (VbFps));
+    ZeroMem (CurBootFp, sizeof (CurBootFp));
+    ZeroMem (VndrFp, sizeof (VndrFp));
+    ZeroMem (InitFp, sizeof (InitFp));
 
-      if (VbmetaSysA.Found) {
-        (VOID)HashOneAvbPartition (Bio, &VbmetaSysA, &VbSha, &VbTotalSz, NULL);
+    if (VbmetaA.Found) {
+      O1_SHA256_CTX  VbSha;
+      UINT64         VbTotalSz = 0;
+      UINT32         VbFlags   = 0;
+
+      O1Sha256Init (&VbSha);
+      if (HashOneAvbPartition (Bio, &VbmetaA, &VbSha, &VbTotalSz, &VbFlags, &VbFps)) {
+        STATIC CONST CHAR8  Hex[] = "0123456789abcdef";
+        UINT8               Digest[32];
+        CHAR8               DigestStr[65];
+        CHAR8               SizeStr[24];
+        CONST CHAR8         *VerityMode;
+        UINT32              Di;
+
+        if (VbmetaSysA.Found) {
+          (VOID)HashOneAvbPartition (Bio, &VbmetaSysA, &VbSha, &VbTotalSz, NULL, NULL);
+        }
+        if (VbmetaVndA.Found) {
+          (VOID)HashOneAvbPartition (Bio, &VbmetaVndA, &VbSha, &VbTotalSz, NULL, NULL);
+        }
+        O1Sha256Final (&VbSha, Digest);
+        for (Di = 0; Di < 32U; Di++) {
+          DigestStr[Di * 2U + 0U] = Hex[(Digest[Di] >> 4) & 0xFU];
+          DigestStr[Di * 2U + 1U] = Hex[Digest[Di] & 0xFU];
+        }
+        DigestStr[64] = '\0';
+        AsciiSPrint (SizeStr, sizeof (SizeStr), "%lu", VbTotalSz);
+        VerityMode = ((VbFlags & 3U) != 0U) ? "disabled" : "enforcing";
+
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.hash_alg", "sha256");
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.size", SizeStr);
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.digest", DigestStr);
+        SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.veritymode", VerityMode);
+
+        Print (L"      vbmeta_%c: size=%lu flags=0x%x verity=%a digest=%c%c%c%c%c%c%c%c\n",
+               (CHAR16)TargetSlotChar, VbTotalSz, VbFlags, VerityMode,
+               DigestStr[0], DigestStr[1], DigestStr[2], DigestStr[3],
+               DigestStr[4], DigestStr[5], DigestStr[6], DigestStr[7]);
       }
-      if (VbmetaVndA.Found) {
-        (VOID)HashOneAvbPartition (Bio, &VbmetaVndA, &VbSha, &VbTotalSz, NULL);
-      }
-      O1Sha256Final (&VbSha, Digest);
-      for (Di = 0; Di < 32U; Di++) {
-        DigestStr[Di * 2U + 0U] = Hex[(Digest[Di] >> 4) & 0xFU];
-        DigestStr[Di * 2U + 1U] = Hex[Digest[Di] & 0xFU];
-      }
-      DigestStr[64] = '\0';
-      AsciiSPrint (SizeStr, sizeof (SizeStr), "%lu", VbTotalSz);
-      VerityMode = ((VbFlags & 3U) != 0U) ? "disabled" : "enforcing";
+    }
 
-      SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.hash_alg", "sha256");
-      SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.size", SizeStr);
-      SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.vbmeta.digest", DigestStr);
-      SetOrReplaceBootconfigKey (BcText, &BcTextLen, BcTextCap, "androidboot.veritymode", VerityMode);
-
-      Print (L"      vbmeta_%c: size=%lu flags=0x%x verity=%a digest=%c%c%c%c%c%c%c%c\n",
-             (CHAR16)TargetSlotChar, VbTotalSz, VbFlags, VerityMode,
-             DigestStr[0], DigestStr[1], DigestStr[2], DigestStr[3],
-             DigestStr[4], DigestStr[5], DigestStr[6], DigestStr[7]);
+    /* Cross-check ESP/LUN2 boot.img AVB build fingerprint against slot vendor_boot/init_boot/vbmeta */
+    (VOID)ExtractAvbFooterProp (Bio, &BootA, EspBootFile, "com.android.build.boot.fingerprint", CurBootFp, sizeof (CurBootFp));
+    (VOID)ExtractAvbFooterProp (Bio, &VendorBootA, NULL, "com.android.build.vendor_boot.fingerprint", VndrFp, sizeof (VndrFp));
+    if (InitBootA.Found) {
+      (VOID)ExtractAvbFooterProp (Bio, &InitBootA, NULL, "com.android.build.init_boot.fingerprint", InitFp, sizeof (InitFp));
+    }
+    if ((CurBootFp[0] != '\0') && (VndrFp[0] != '\0') && (AsciiStrCmp (CurBootFp, VndrFp) != 0)) {
+      VerMismatch = TRUE;
+      Print (L"      [WARN] boot != vendor_boot_%c\n             boot       : %a\n             vendor_boot: %a\n",
+             (CHAR16)TargetSlotChar, CurBootFp, VndrFp);
+    }
+    if ((CurBootFp[0] != '\0') && (VbFps.BootFp[0] != '\0') && (AsciiStrCmp (CurBootFp, VbFps.BootFp) != 0)) {
+      VerMismatch = TRUE;
+      Print (L"      [WARN] boot != vbmeta_%c(boot)\n             boot  : %a\n             vbmeta: %a\n",
+             (CHAR16)TargetSlotChar, CurBootFp, VbFps.BootFp);
+    }
+    if ((VndrFp[0] != '\0') && (VbFps.VndrFp[0] != '\0') && (AsciiStrCmp (VndrFp, VbFps.VndrFp) != 0)) {
+      VerMismatch = TRUE;
+      Print (L"      [WARN] vendor_boot_%c != vbmeta_%c(vendor_boot)\n",
+             (CHAR16)TargetSlotChar, (CHAR16)TargetSlotChar);
+    }
+    if ((InitFp[0] != '\0') && (VbFps.InitFp[0] != '\0') && (AsciiStrCmp (InitFp, VbFps.InitFp) != 0)) {
+      VerMismatch = TRUE;
+      Print (L"      [WARN] init_boot_%c != vbmeta_%c(init_boot)\n",
+             (CHAR16)TargetSlotChar, (CHAR16)TargetSlotChar);
+    }
+    if (VerMismatch) {
+      EFI_INPUT_KEY  Key;
+      UINTN          Tick;
+      Print (L"\n[WARN] === ANDROID BOOT VERSION MISMATCH (slot _%c) ===\n", (CHAR16)TargetSlotChar);
+      Print (L"       ESP boot.img does not match slot _%c images; Android may fail to boot.\n", (CHAR16)TargetSlotChar);
+      Print (L"       Fix: boot Android on slot _%c and sync \\EFI\\Android\\boot.img via KSU module.\n", (CHAR16)TargetSlotChar);
+      Print (L"       [VOL-/ESC]=Back to Menu   [POWER/ENTER]=Boot anyway (auto in 5s)...\n");
+      if (gST->ConIn != NULL) {
+        while (!EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+        }
+      }
+      for (Tick = 0; Tick < 100U; Tick++) {
+        FeedWatchdog ();
+        if ((gST->ConIn != NULL) && !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &Key))) {
+          if ((Key.ScanCode == SCAN_ESC) || (Key.ScanCode == SCAN_DOWN)) {
+            Status = EFI_ABORTED;
+            goto Fail;
+          }
+          break;
+        }
+        gBS->Stall (50000);
+      }
+    } else if (CurBootFp[0] != '\0') {
+      Print (L"      ver OK: %a\n", CurBootFp);
+    } else if (EspBootFile != NULL) {
+      Print (L"      [INFO] ESP boot.img has no AVB footer (patched/custom boot)\n");
     }
   }
 
@@ -2002,6 +2321,17 @@ O1AndroidBootMain (
         UINTN  ActualBaLen;
         CopyMem (NewBa, Ba, (UINTN)BaLen);
         ActualBaLen = AsciiStrLen (NewBa);
+        {
+          CHAR8  LiveFp[96];
+          CHAR8  VndrFp[96];
+          if (ExtractBootargsKeyValue (NewBa, ActualBaLen, "dump_display.fingerprint=", LiveFp, sizeof (LiveFp)) &&
+              ExtractBootargsKeyValue (VndrCmdline, VndrCmdLen, "dump_display.fingerprint=", VndrFp, sizeof (VndrFp)) &&
+              (AsciiStrCmp (LiveFp, VndrFp) != 0))
+          {
+            Print (L"      [WARN] Slot FDT fingerprint mismatch: live=%a vs vendor_boot_%c=%a\n",
+                   LiveFp, (CHAR16)TargetSlotChar, VndrFp);
+          }
+        }
         (VOID)PatchSlotSuffixTo (NewBa, ActualBaLen, TargetSlotChar);
         /* Merge any tokens present in vendor_boot_a / boot_a / recovery_a cmdline */
         AppendMissingCmdlineTokens (NewBa, NewBaCap, VndrCmdline);
@@ -2117,6 +2447,8 @@ Fail:
   if (KernelAllocPages != 0) { gBS->FreePages (KernelAllocBase, KernelAllocPages); }
   if (InitrdPages != 0) { gBS->FreePages (InitrdBase, InitrdPages); }
   if (FdtAllocPages != 0) { gBS->FreePages (FdtAllocBase, FdtAllocPages); }
-  PauseBeforeReturn ();
+  if (Status != EFI_ABORTED) {
+    PauseBeforeReturn ();
+  }
   return Status;
 }

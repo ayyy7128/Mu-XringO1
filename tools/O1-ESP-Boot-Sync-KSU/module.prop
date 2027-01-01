@@ -1,7 +1,7 @@
 id=o1_esp_boot_sync
 name=O1 多系统助手 (UEFI 更新 / 切槽重启 / 默认系统 / 固件同步)
-version=v2.3
-versionCode=230
+version=v2.4
+versionCode=240
 author=AYYY
 updateJson=https://raw.githubusercontent.com/ayyy7128/Mu-XringO1/main/tools/O1-ESP-Boot-Sync-KSU/update.json
-description=玄戒 O1 全功能多系统助手（纯 WebUI）：一键切换 UEFI 默认启动系统、一键切槽重启进入 UEFI（原厂 AIDL BootControl）、自动识别 UEFI 槽在线更新 UEFI、同步 Android boot 到 ESP、提取 Windows 驱动更新固件，支持模块自更新。
+description=玄戒 O1 全功能多系统助手（纯 WebUI）：每次开机自动校验当前启动槽 boot 与 ESP 备份并自动同步（防跨版本切槽更新后 UEFI 无法启动安卓）、一键切换 UEFI 默认启动系统、一键切槽重启进入 UEFI、自动识别 UEFI 槽在线更新、提取 Windows 驱动更新固件，支持模块自更新。

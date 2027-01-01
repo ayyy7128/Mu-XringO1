@@ -2,10 +2,11 @@
 SKIPUNZIP=0
 
 ui_print "========================================"
-ui_print "  O1 多系统助手 v2.3 (KSU · XRING O1)"
+ui_print "  O1 多系统助手 v2.4 (KSU · XRING O1)"
 ui_print "========================================"
 
 set_perm "$MODPATH/sync_boot.sh" 0 0 0755
+set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/sync_firmware.sh" 0 0 0755
 set_perm "$MODPATH/update_uefi.sh" 0 0 0755
 set_perm "$MODPATH/system/bin/o1-sync-boot" 0 0 0755
